@@ -19,3 +19,6 @@ runtime_data/
 .pytest_cache/
 .DS_Store
 documents_archieve
+
+# Ignore local document datasets
+documents/
