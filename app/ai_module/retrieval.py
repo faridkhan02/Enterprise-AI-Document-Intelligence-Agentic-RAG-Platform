@@ -50,23 +50,22 @@ class IndexService:
     def _check_index(self, manifest: SessionManifest) -> str:
         """Checks stored index backend and embedding profile against current settings."""
         provider = self.settings.embedding_provider
-        profile = (
-            f"huggingface-hosted:{self.settings.huggingface_embedding_model}"
-            if provider == "huggingface"
-            else f"google:{self.settings.google_embedding_model}"
-        )
+        if provider in ("fastembed", "huggingface"):
+            profile = LOCAL_EMBEDDING_PROFILE
+        else:
+            profile = f"google:{self.settings.google_embedding_model}"
         if manifest["documents"] and manifest.get("vector_backend") != "chroma":
             raise HTTPException(409, "This session uses an old index. Load the documents in a new session.")
         stored_profile = manifest.get("embedding_profile")
-        if stored_profile == LOCAL_EMBEDDING_PROFILE and provider == "huggingface":
-            return stored_profile
         if stored_profile not in (None, profile):
             raise HTTPException(409, "Embedding model changed. Load the documents in a new session.")
         return profile
 
     def _embedder_for(self, profile: str) -> Embedder:
-        """Selects the hosted or local embedder required by the index profile."""
-        return self.local_embedder if profile == LOCAL_EMBEDDING_PROFILE else self.embedder
+        """Selects the embedder required by the index profile."""
+        if profile == LOCAL_EMBEDDING_PROFILE:
+            return self.embedder
+        return self.embedder
 
     def _save_parsed_document(
         self, manifest: SessionManifest, document: ParsedDocument, digest: str, chunks: list[dict]

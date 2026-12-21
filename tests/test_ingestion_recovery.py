@@ -7,7 +7,12 @@ import pytest
 from chromadb.api.models.Collection import Collection
 from fastapi import HTTPException
 
-from app.ai_module.document_ingestion import Page, ParsedDocument
+from app.ai_module.document_ingestion import (
+    LocalHuggingFaceEmbeddings,
+    Page,
+    ParsedDocument,
+    make_embedder,
+)
 from app.ai_module.reranking import CohereReranker
 from app.ai_module.schemas import AskRequest
 from app.config.config import Settings
@@ -25,6 +30,124 @@ class TestEmbeddings:
 
     def embed_documents(self, texts):
         return [self.embed_query(text) for text in texts]
+
+
+def test_fastembed_local_embeddings_ingest_and_retrieve(tmp_path, monkeypatch):
+    class FakeVector:
+        def tolist(self):
+            return [1.0] * 768
+
+    class FakeModel:
+        def passage_embed(self, texts, batch_size):
+            return iter(FakeVector() for _ in texts)
+
+        def query_embed(self, text):
+            return iter([FakeVector()])
+
+    monkeypatch.setattr("fastembed.TextEmbedding", lambda **kwargs: FakeModel())
+    settings = Settings(
+        storage_dir=tmp_path / "storage",
+        output_dir=tmp_path / "output",
+        embedding_provider="fastembed",
+        retrieval_reranker="none",
+    )
+    portal = PortalService(settings)
+    assert isinstance(portal.embedder, LocalHuggingFaceEmbeddings)
+
+    document_vectors = portal.embedder.embed_documents(["The renewal period is twelve months."])
+    query_vector = portal.embedder.embed_query("What is the renewal period?")
+    assert len(document_vectors[0]) == 768
+    assert len(query_vector) == 768
+
+    chroma = chromadb.EphemeralClient(chromadb.Settings(anonymized_telemetry=False))
+    monkeypatch.setattr(portal.index, "_client", lambda: chroma)
+    sid = portal.create_session("owner")["session_id"]
+    doc = ParsedDocument(
+        "policy.txt",
+        b"The renewal period is twelve months.",
+        [Page(1, "The renewal period is twelve months.")],
+    )
+
+    assert portal.ingest(sid, "owner", [doc])["added_chunks"] == 1
+    hits = portal.index.search(sid, "owner", "What is the renewal period?", k=1)
+
+    assert hits[0]["document"] == "policy.txt"
+    assert hits[0]["text"] == "The renewal period is twelve months."
+
+
+def test_huggingface_uses_local_embedder_without_hosted_api():
+    settings = Settings(
+        embedding_provider="huggingface",
+    )
+
+    with patch("huggingface_hub.InferenceClient") as inference_client:
+        embedder = make_embedder(settings)
+
+    assert isinstance(embedder, LocalHuggingFaceEmbeddings)
+    inference_client.assert_not_called()
+
+
+def test_local_embedder_uses_passage_and_query_embeddings(monkeypatch):
+    class FakeVector:
+        def __init__(self, value):
+            self.value = value
+
+        def tolist(self):
+            return [self.value] * 768
+
+    class FakeModel:
+        def passage_embed(self, texts, batch_size):
+            assert texts == ["document one", "document two"]
+            assert batch_size == 32
+            return iter([FakeVector(1.0), FakeVector(2.0)])
+
+        def query_embed(self, text):
+            assert text == "query"
+            return iter([FakeVector(3.0)])
+
+    loaded_models = []
+
+    def load_model(**kwargs):
+        loaded_models.append(kwargs)
+        return FakeModel()
+
+    monkeypatch.setattr("fastembed.TextEmbedding", load_model)
+    embedder = LocalHuggingFaceEmbeddings()
+
+    document_vectors = embedder.embed_documents(["document one", "document two"])
+    query_vector = embedder.embed_query("query")
+
+    assert document_vectors == [[1.0] * 768, [2.0] * 768]
+    assert query_vector == [3.0] * 768
+    assert len(document_vectors[0]) == 768
+    assert len(query_vector) == 768
+    assert loaded_models == [{"model_name": "BAAI/bge-base-en-v1.5", "threads": 4}]
+
+
+def test_huggingface_provider_uses_existing_local_profile(index):
+    portal, store, sid, _ = index
+    portal.index.settings = Settings(
+        storage_dir=portal.index.settings.storage_dir,
+        output_dir=portal.index.settings.output_dir,
+        embedding_provider="huggingface",
+        retrieval_reranker="none",
+    )
+    manifest = store.owned(sid, "owner")
+    manifest["embedding_profile"] = "huggingface-local-fastembed:BAAI/bge-base-en-v1.5"
+    store.save_manifest(manifest)
+
+    assert portal.index._check_index(manifest) == "huggingface-local-fastembed:BAAI/bge-base-en-v1.5"
+
+
+def test_old_384_dimension_profile_requires_a_new_session(index):
+    portal, store, sid, _ = index
+    manifest = store.owned(sid, "owner")
+    manifest["embedding_profile"] = "huggingface-local-fastembed:BAAI/bge-small-en-v1.5"
+    store.save_manifest(manifest)
+    doc = ParsedDocument("policy.txt", b"Policy", [Page(1, "Policy")])
+
+    with pytest.raises(HTTPException, match="Embedding model changed"):
+        portal.ingest(sid, "owner", [doc])
 
 
 @pytest.fixture

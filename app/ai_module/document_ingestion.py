@@ -21,7 +21,7 @@ from app.config.config import Settings
 from app.utils.custom_logger import LOGGER_NAME
 
 SUPPORTED = {".pdf", ".docx", ".txt"}
-LOCAL_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+LOCAL_EMBEDDING_MODEL = "BAAI/bge-base-en-v1.5"
 PDF_PARSE_LOCK = Lock()
 logger = get_logger(LOGGER_NAME)
 
@@ -46,7 +46,7 @@ class HuggingFaceCreditsUnavailable(HTTPException):
 
 
 class LocalHuggingFaceEmbeddings:
-    """Run the small BGE model locally and reuse its downloaded weights."""
+    """Run the configured BGE model locally and reuse its downloaded weights."""
 
     @cached_property
     def model(self):
@@ -137,8 +137,8 @@ class HuggingFaceEmbeddings:
 
 def make_embedder(settings: Settings) -> Embedder:
     """Build the configured embedding provider."""
-    if settings.embedding_provider == "huggingface":
-        return HuggingFaceEmbeddings(settings.huggingface_embedding_model, settings.huggingface_token)
+    if settings.embedding_provider in ("fastembed", "huggingface"):
+        return LocalHuggingFaceEmbeddings()
     from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
     return GoogleGenerativeAIEmbeddings(

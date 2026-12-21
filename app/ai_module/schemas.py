@@ -29,7 +29,7 @@ class ChatResponse(BaseModel):
     answer: str
     sources: list[SourceHit]
     session_id: str | None
-    mode: Literal["google", "groq", "openai"]
+    mode: Literal["google", "groq", "nvidia", "openai"]
     answer_kind: Literal["document", "general"] = "document"
 
 

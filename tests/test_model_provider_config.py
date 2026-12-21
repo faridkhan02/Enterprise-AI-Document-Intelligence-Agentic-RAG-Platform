@@ -26,7 +26,7 @@ class ModelProviderConfigTests(unittest.TestCase):
 
         self.assertEqual(settings.llm_provider, "groq")
         self.assertEqual(settings.chat_provider, "groq")
-        self.assertEqual(settings.embedding_provider, "huggingface")
+        self.assertEqual(settings.embedding_provider, "fastembed")
         self.assertEqual(ModelProvider(settings).model.runnable.model_name, settings.groq_chat_model)
 
     def test_requires_openai_key_instead_of_falling_back_to_another_llm_provider(self):
@@ -38,6 +38,37 @@ class ModelProviderConfigTests(unittest.TestCase):
         }
         with patch.dict(os.environ, environment, clear=True):
             with self.assertRaisesRegex(ValueError, "OPENAI_API_KEY required"):
+                Settings.from_env()
+
+    def test_fastembed_does_not_require_huggingface_token(self):
+        environment = {
+            "EMBEDDING_PROVIDER": "fastembed",
+            "GROQ_API_KEY": "test-groq-key",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            settings = Settings.from_env()
+
+        self.assertEqual(settings.embedding_provider, "fastembed")
+        self.assertFalse(settings.huggingface_token)
+
+    def test_huggingface_local_embedding_does_not_require_token(self):
+        environment = {
+            "EMBEDDING_PROVIDER": "huggingface",
+            "GROQ_API_KEY": "test-groq-key",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            settings = Settings.from_env()
+
+        self.assertEqual(settings.embedding_provider, "huggingface")
+        self.assertFalse(settings.huggingface_token)
+
+    def test_requires_nvidia_key_for_nvidia_provider(self):
+        environment = {
+            "LLM_PROVIDER": "nvidia",
+            "HF_TOKEN": "test-huggingface-token",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            with self.assertRaisesRegex(ValueError, "NVIDIA_API_KEY required"):
                 Settings.from_env()
 
     def test_global_provider_uses_selected_model_and_only_its_key(self):
@@ -71,6 +102,34 @@ class ModelProviderConfigTests(unittest.TestCase):
 
         self.assertEqual(settings.llm_provider, "groq")
         self.assertEqual(settings.chat_provider, "openai")
+
+    def test_nvidia_chat_override_uses_mocked_openai_client(self):
+        environment = {
+            "LLM_PROVIDER": "groq",
+            "CHAT_LLM_PROVIDER": "nvidia",
+            "GROQ_API_KEY": "test-groq-key",
+            "NVIDIA_API_KEY": "test-nvidia-key",
+            "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1",
+            "NVIDIA_CHAT_MODEL": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "HF_TOKEN": "test-huggingface-token",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            settings = Settings.from_env()
+
+        self.assertEqual(settings.llm_provider, "groq")
+        self.assertEqual(settings.chat_provider, "nvidia")
+        with patch("langchain_openai.ChatOpenAI") as chat_openai:
+            model = ModelProvider(settings, provider=settings.chat_provider).model
+
+        self.assertIs(model, chat_openai.return_value)
+        chat_openai.assert_called_once_with(
+            model="nvidia/nemotron-3.5-lightning-30b-a3b",
+            api_key="test-nvidia-key",
+            base_url="https://integrate.api.nvidia.com/v1",
+            temperature=0.0,
+            timeout=30,
+            max_retries=1,
+        )
 
     def test_all_providers_share_generation_settings(self):
         base = Settings(

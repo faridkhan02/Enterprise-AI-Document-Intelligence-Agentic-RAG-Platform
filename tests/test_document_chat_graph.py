@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from langchain_core.runnables import RunnableLambda
 
-from app.ai_module.schemas import AskRequest
+from app.ai_module.schemas import AskRequest, ChatResponse
 from app.api.routes import router
 from app.config.config import Settings
 from app.security import current_user
@@ -96,6 +96,52 @@ def test_general_chat_stream_emits_answer_deltas_and_persists_result(session):
     assert [event["text"] for event in events if event["type"] == "delta"] == ["Hel", "lo!"]
     assert events[-1]["response"]["answer"] == "Hello!"
     assert portal.general_chat_history("owner", conversation_id)[-1]["content"] == "Hello!"
+
+
+def test_nvidia_chat_response_validation():
+    response = ChatResponse(answer="Hello!", sources=[], session_id=None, mode="nvidia")
+
+    assert response.mode == "nvidia"
+
+
+def test_nvidia_general_and_document_chat_streams_report_nvidia(tmp_path):
+    settings = Settings(
+        storage_dir=tmp_path,
+        chat_llm_provider="nvidia",
+        nvidia_api_key="test",
+        groq_api_key="test",
+        huggingface_token="test",
+    )
+    portal = PortalService(settings)
+    portal.document_chat.models._model = RunnableLambda(
+        lambda _: '{"intent":"general","answer":"Hello!"}'
+    )
+
+    general_events = list(portal.direct_chat_stream(AskRequest(question="Hello"), "owner"))
+
+    assert general_events[-1]["response"]["mode"] == "nvidia"
+
+    session_id = portal.create_session("owner")["session_id"]
+
+    def chunks(prompt):
+        system = prompt.to_messages()[0].content
+        if "Decide whether" in system:
+            yield '{"intent":"document","answer":null}'
+        else:
+            yield '{"answer":"Renewal'
+            yield ' is twelve months.","source_ids":[1]}'
+
+    portal.document_chat.models._model = RunnableLambda(chunks)
+    hits = [{
+        "document": "policy.pdf", "page": 2, "score": 0.9,
+        "text": "The renewal period is twelve months.", "sha256": "f" * 64,
+    }]
+    with patch.object(portal.index, "search", return_value=hits):
+        document_events = list(portal.chat_stream(
+            session_id, "owner", AskRequest(question="What is the renewal period?"),
+        ))
+
+    assert document_events[-1]["response"]["mode"] == "nvidia"
 
 
 def test_missing_context_stream_suggests_checking_the_selected_knowledge_base(session):

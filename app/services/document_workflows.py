@@ -38,6 +38,7 @@ def _document_result_key(
     models = {
         "google": (settings.google_chat_model,),
         "groq": (settings.groq_chat_model, *settings.groq_fallback_models),
+        "nvidia": (settings.nvidia_chat_model,),
         "openai": (settings.openai_chat_model,),
     }
     return (

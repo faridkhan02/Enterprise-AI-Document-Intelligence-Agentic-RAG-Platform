@@ -31,6 +31,15 @@ class ModelProvider:
                     api_key=self.settings.openai_api_key,
                     **generation,
                 )
+            elif self.provider == "nvidia":
+                from langchain_openai import ChatOpenAI
+
+                self._model = ChatOpenAI(
+                    model=self.settings.nvidia_chat_model,
+                    api_key=self.settings.nvidia_api_key,
+                    base_url=self.settings.nvidia_base_url,
+                    **generation,
+                )
             elif self.provider == "google":
                 from langchain_google_genai import ChatGoogleGenerativeAI
 

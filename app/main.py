@@ -34,7 +34,7 @@ from app.utils.request_logging import request_log_fields
 from app.services.document_workflows import PortalService
 
 UI = Path(__file__).resolve().parent / "ui"
-PROJECT_README = UI.parent.parent / "README.md"
+PROJECT_README = UI.parent.parent / "README"
 logger = get_logger(LOGGER_NAME)
 DOCS_TAGS = {
     "a", "blockquote", "br", "code", "del", "div", "em", "h1", "h2", "h3",

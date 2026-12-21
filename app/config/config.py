@@ -1,4 +1,4 @@
-"""Typed configuration with hosted model providers."""
+"""Typed configuration with hosted chat and local embedding providers."""
 from __future__ import annotations
 
 import os
@@ -24,14 +24,17 @@ class Settings:
     output_dir: Path = Path(__file__).resolve().parents[2] / "output"
     llm_provider: str = "groq"
     chat_llm_provider: str | None = None
-    embedding_provider: str = "huggingface"
+    embedding_provider: str = "fastembed"
     vector_backend: str = "chroma"
     google_api_key: str = ""
     groq_api_key: str = ""
+    nvidia_api_key: str = field(default="", repr=False)
     openai_api_key: str = field(default="", repr=False)
     huggingface_token: str = field(default="", repr=False)
     google_chat_model: str = "gemini-3.5-flash-lite"
     groq_chat_model: str = "qwen/qwen3.8-27b"
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_chat_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     openai_chat_model: str = "gpt-4.1-mini"
     groq_fallback_models: tuple[str, ...] = ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
     google_embedding_model: str = "models/gemini-embedding-001"
@@ -83,6 +86,7 @@ class Settings:
         storage_dir = os.getenv("STORAGE_DIR")
         google_api_key = os.getenv("GOOGLE_API_KEY", "").strip()
         groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
+        nvidia_api_key = os.getenv("NVIDIA_API_KEY", "").strip()
         huggingface_token = (
             os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACEHUB_API_TOKEN") or ""
         ).strip()
@@ -103,10 +107,13 @@ class Settings:
             vector_backend=os.getenv("VECTOR_BACKEND", cls.vector_backend).lower(),
             google_api_key=google_api_key,
             groq_api_key=groq_api_key,
+            nvidia_api_key=nvidia_api_key,
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
             huggingface_token=huggingface_token,
             google_chat_model=os.getenv("GOOGLE_CHAT_MODEL", "").strip() or cls.google_chat_model,
             groq_chat_model=os.getenv("GROQ_CHAT_MODEL", "").strip() or cls.groq_chat_model,
+            nvidia_base_url=os.getenv("NVIDIA_BASE_URL", "").strip() or cls.nvidia_base_url,
+            nvidia_chat_model=os.getenv("NVIDIA_CHAT_MODEL", "").strip() or cls.nvidia_chat_model,
             openai_chat_model=os.getenv("OPENAI_CHAT_MODEL", "").strip() or cls.openai_chat_model,
             google_embedding_model=os.getenv("GOOGLE_EMBEDDING_MODEL", cls.google_embedding_model),
             huggingface_embedding_model=os.getenv(
@@ -162,12 +169,12 @@ class Settings:
             raise ValueError("Production requires AUTH_MODE=jwt")
         if self.auth_mode == "jwt" and len(self.jwt_secret) < 32:
             raise ValueError("JWT_SECRET must be at least 32 characters in jwt mode")
-        if self.llm_provider not in ("google", "groq", "openai"):
-            raise ValueError("LLM_PROVIDER must be google, groq or openai")
-        if self.chat_provider not in ("google", "groq", "openai"):
-            raise ValueError("CHAT_LLM_PROVIDER must be google, groq or openai")
-        if self.embedding_provider not in ("google", "huggingface"):
-            raise ValueError("EMBEDDING_PROVIDER must be google or huggingface")
+        if self.llm_provider not in ("google", "groq", "nvidia", "openai"):
+            raise ValueError("LLM_PROVIDER must be google, groq, nvidia or openai")
+        if self.chat_provider not in ("google", "groq", "nvidia", "openai"):
+            raise ValueError("CHAT_LLM_PROVIDER must be google, groq, nvidia or openai")
+        if self.embedding_provider not in ("fastembed", "google", "huggingface"):
+            raise ValueError("EMBEDDING_PROVIDER must be fastembed, google or huggingface")
         if self.vector_backend != "chroma":
             raise ValueError("VECTOR_BACKEND must be chroma")
         if "google" in (self.llm_provider, self.chat_provider, self.embedding_provider):
@@ -175,10 +182,10 @@ class Settings:
                 raise ValueError("GOOGLE_API_KEY required for google models")
         if "groq" in (self.llm_provider, self.chat_provider) and not self.groq_api_key:
             raise ValueError("GROQ_API_KEY required for Groq model")
+        if "nvidia" in (self.llm_provider, self.chat_provider) and not self.nvidia_api_key:
+            raise ValueError("NVIDIA_API_KEY required for NVIDIA models")
         if "openai" in (self.llm_provider, self.chat_provider) and not self.openai_api_key:
             raise ValueError("OPENAI_API_KEY required for OpenAI models")
-        if self.embedding_provider == "huggingface" and not self.huggingface_token:
-            raise ValueError("HF_TOKEN or HUGGINGFACEHUB_API_TOKEN required for Hugging Face inference")
         limits = (
             self.max_upload_mb,
             self.max_pages,

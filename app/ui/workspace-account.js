@@ -9,7 +9,7 @@ function mountWorkspaceAccount(request, onInstructionsSaved) {
   const themeForm = byId('settings-theme-form');
   const systemTheme = window.matchMedia('(prefers-color-scheme: light)');
   const workflows = ['analysis', 'compare'];
-  const providers = { groq: 'Groq', openai: 'OpenAI', google: 'Google Gemini' };
+  const providers = { groq: 'Groq', openai: 'OpenAI', google: 'Google Gemini', nvidia: 'NVIDIA' };
   let theme = 'dark';
   let instructionsRequest = 0;
 
