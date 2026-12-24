@@ -62,7 +62,7 @@ class DocumentAnalysisService:
         parser = PromptManager.analysis_parser(DocumentAnalysis)
         final_chain = PromptManager.document_analysis(DocumentAnalysis, custom_instructions) | model | parser
         inputs = {
-            "provider": self.settings.llm_provider,
+            "provider": self.models.provider,
             "filename": document.filename,
             "pages": len(document.pages),
         }
@@ -78,7 +78,7 @@ class DocumentAnalysisService:
             raise OutputParserException("Expected an analysis JSON object.")
         try:
             return DocumentAnalysis.model_validate({
-                **raw, "page_count": len(document.pages), "mode": self.settings.llm_provider,
+                **raw, "page_count": len(document.pages), "mode": self.models.provider,
             })
         except ValidationError:
             raise OutputParserException("The analysis output did not match its schema.") from None
@@ -151,10 +151,11 @@ class DocumentAnalysisService:
             result = self.invoke_model(state["final_chain"], {**state["inputs"], "text": shorter})
         return {"result": result}
 
-    def analysis_model(self):
+    def analysis_model(self, models: ModelProvider | None = None):
         """Returns the configured model, with a token limit for Groq."""
-        model = self.models.model
-        return model.bind(max_tokens=1024) if self.settings.llm_provider == "groq" else model
+        provider = models or self.models
+        model = provider.model
+        return model.bind(max_tokens=1024) if provider.provider == "groq" else model
 
     def comparison_sections(self, text: str, model, side: str, custom_instructions: str = "") -> tuple[list[str], str]:
         """Creates section summaries for one side of a comparison."""

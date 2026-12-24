@@ -18,6 +18,7 @@ from structlog import get_logger
 from app.ai_module.document_analysis import DOCUMENT_WORKFLOW_CONCURRENCY, DocumentAnalysisService
 from app.ai_module.document_ingestion import Page, ParsedDocument
 from app.ai_module.schemas import ChangeItem, CompareResponse, ComparisonOverview
+from app.utils.model_provider import ModelProvider
 from app.config.config import Settings
 from app.ai_module.prompt_manager import PromptManager
 from app.utils.custom_logger import LOGGER_NAME
@@ -49,10 +50,14 @@ class ComparisonState(TypedDict):
 
 class DocumentCompareService:
     """Page and section comparison workflows."""
-    def __init__(self, settings: Settings, analysis: DocumentAnalysisService):
+    def __init__(
+        self, settings: Settings, analysis: DocumentAnalysisService,
+        models: ModelProvider | None = None,
+    ):
         """Initializes DocumentCompareService and stores its dependencies, settings, and runtime state."""
         self.settings = settings
         self.analysis = analysis
+        self.models = models or analysis.models
         self.graph = self._build_graph()
 
     def compare(
@@ -157,7 +162,7 @@ class DocumentCompareService:
             changes=changes,
             reference_pages=len(state["reference"].pages),
             actual_pages=len(state["actual"].pages),
-            mode=self.settings.llm_provider,
+            mode=self.models.provider,
         )}
 
     @staticmethod
@@ -190,7 +195,7 @@ class DocumentCompareService:
             changes=[self._compare_text(state["reference_text"], state["actual_text"], 1, state["custom_instructions"])],
             reference_pages=len(state["reference"].pages),
             actual_pages=len(state["actual"].pages),
-            mode=self.settings.llm_provider,
+            mode=self.models.provider,
             comparison_kind="document",
         )}
 
@@ -198,7 +203,7 @@ class DocumentCompareService:
         """Compares two text passages and returns a structured change result."""
         if left == right:
             return ChangeItem(page=page, changed=False, summary="NO CHANGE")
-        model = self.analysis.analysis_model()
+        model = self._analysis_model()
         if len(left) > 6_000:
             _, left = self.analysis.comparison_sections(left, model, "reference", custom_instructions)
         if len(right) > 6_000:
@@ -212,20 +217,20 @@ class DocumentCompareService:
     def _summarize_reference(self, state: ComparisonState) -> dict:
         """Summarizes the reference document into comparison-ready sections."""
         return {"reference_summary": self.analysis.comparison_sections(
-            state["reference_text"], self.analysis.analysis_model(), "reference", state["custom_instructions"],
+            state["reference_text"], self._analysis_model(), "reference", state["custom_instructions"],
         )}
 
     def _summarize_actual(self, state: ComparisonState) -> dict:
         """Summarizes the second document into comparison-ready sections."""
         return {"actual_summary": self.analysis.comparison_sections(
-            state["actual_text"], self.analysis.analysis_model(), "second", state["custom_instructions"],
+            state["actual_text"], self._analysis_model(), "second", state["custom_instructions"],
         )}
 
     def _compare_sections(self, state: ComparisonState) -> dict:
         """Compares section summaries and creates differences and common ground."""
         left_sections, left_summary = state["reference_summary"]
         right_sections, right_summary = state["actual_summary"]
-        model = self.analysis.analysis_model()
+        model = self._analysis_model()
         chain = (
             PromptManager.compare_document_sections(ComparisonOverview, state["custom_instructions"])
             | model
@@ -237,9 +242,16 @@ class DocumentCompareService:
             changes=[],
             reference_pages=len(state["reference"].pages),
             actual_pages=len(state["actual"].pages),
-            mode=self.settings.llm_provider,
+            mode=self.models.provider,
             comparison_kind="sections",
             overview=overview,
             reference_sections=left_sections,
             actual_sections=right_sections,
         )}
+
+    def _analysis_model(self):
+        """Returns the comparison model while preserving the existing analysis-model hook."""
+        if self.models is self.analysis.models:
+            return self.analysis.analysis_model()
+        model = self.models.model
+        return model.bind(max_tokens=1024) if self.models.provider == "groq" else model
