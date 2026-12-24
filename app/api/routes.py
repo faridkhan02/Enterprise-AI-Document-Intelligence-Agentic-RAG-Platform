@@ -1,7 +1,7 @@
 """Small, documented FastAPI interface; no path traversal or exception detail leakage."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 import json
 from time import perf_counter
@@ -97,17 +97,17 @@ def document_job_result(run: Callable[[], tuple[DocumentAnalysis | CompareRespon
     return {"result": result.model_dump(mode="json"), "review_id": review_id}
 
 
-def _chat_event_stream(events: Iterator[dict], operation: str, label: str) -> StreamingResponse:
+def _chat_event_stream(events: AsyncIterator[dict], operation: str, label: str) -> StreamingResponse:
     """Encodes chat events as server-sent events and tracks failures."""
     def encode(event: dict) -> str:
         """Encodes one event as a server-sent event frame."""
         return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
-    def generate():
+    async def generate():
         """Yields event frames and converts stream failures into error events."""
         try:
             with track_operation(operation, label):
-                for event in events:
+                async for event in events:
                     yield encode(event)
         except HTTPException as error:
             yield encode({"type": "error", "message": error.detail})
@@ -306,12 +306,12 @@ def chat(session_id: str, data: AskRequest, user: MeteredUser, portal: Portal) -
 
 
 @router.post("/sessions/{session_id}/chat/stream")
-def stream_document_chat(
+async def stream_document_chat(
     session_id: str, data: AskRequest, user: MeteredUser, portal: Portal,
 ) -> StreamingResponse:
     """Streams a knowledge-base chat answer as server-sent events."""
     return _chat_event_stream(
-        portal.chat_stream(require_session_id(session_id), user, data),
+        portal.chat_astream(require_session_id(session_id), user, data),
         "document_chat", "Document chat",
     )
 
@@ -324,10 +324,10 @@ def direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> ChatResp
 
 
 @router.post("/chat/stream")
-def stream_direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> StreamingResponse:
+async def stream_direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> StreamingResponse:
     """Streams a general chat answer as server-sent events."""
     return _chat_event_stream(
-        portal.direct_chat_stream(data, user),
+        portal.direct_chat_astream(data, user),
         "document_chat", "General chat",
     )
 

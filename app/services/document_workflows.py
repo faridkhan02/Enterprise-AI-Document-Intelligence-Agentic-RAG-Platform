@@ -1,7 +1,7 @@
 """Application orchestration, avoiding stateful LLM chains stored in global variables."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -12,7 +12,7 @@ from structlog import get_logger
 from app.config.config import Settings
 from app.ai_module.schemas import AskRequest, ChatResponse, CompareResponse, DocumentAnalysis, DocumentWorkflow
 from app.ai_module.document_chat import DocumentChatService
-from app.ai_module.document_chat_graph import build_document_chat_graph
+from app.ai_module.document_chat_graph import build_document_chat_graph, build_document_chat_stream_graph
 from app.ai_module.document_compare import DocumentCompareService
 from app.ai_module.document_analysis import DocumentAnalysisService
 from app.ai_module.document_ingestion import DocumentIngestionService, ParsedDocument, parse_bytes
@@ -65,18 +65,31 @@ class PortalService:
         self.jobs = BackgroundJobs(settings.max_background_jobs_per_user)
         self.embedder = make_embedder(settings)
         self.index = IndexService(self.warehouse, self.embedder, settings)
-        self.models = ModelProvider(settings)
-        chat_models = self.models
-        if settings.chat_provider != settings.llm_provider:
-            chat_models = ModelProvider(settings, provider=settings.chat_provider)
+        if settings.llm_gateway_enabled:
+            self.models = ModelProvider(settings, provider=settings.llm_gateway_analysis_provider)
+            chat_models = ModelProvider(settings, provider=settings.llm_gateway_chat_provider)
+        else:
+            self.models = ModelProvider(settings)
+            chat_models = self.models
+            if settings.chat_provider != settings.llm_provider:
+                chat_models = ModelProvider(settings, provider=settings.chat_provider)
         self.document_chat = DocumentChatService(settings, chat_models)
         self.document_chat_graph = build_document_chat_graph(self.document_chat, self.index)
+        self.document_chat_stream_graph = build_document_chat_stream_graph(self.document_chat, self.index)
         self.conversations = ConversationService(
-            settings, self.warehouse, self.document_chat, self.document_chat_graph, self.index,
+            settings, self.warehouse, self.document_chat, self.document_chat_graph,
+            self.document_chat_stream_graph, self.index,
         )
         self.document_ingestion = DocumentIngestionService(settings)
         self.document_analysis = DocumentAnalysisService(settings, self.models)
-        self.document_compare = DocumentCompareService(settings, self.document_analysis)
+        comparison_models = self.models
+        if settings.llm_gateway_enabled:
+            comparison_models = ModelProvider(
+                settings, provider=settings.llm_gateway_comparison_provider,
+            )
+        self.document_compare = DocumentCompareService(
+            settings, self.document_analysis, comparison_models,
+        )
         self.document_results = DocumentResultCache()
         self.result_reviews = ResultReviewStore(settings.storage_root / "result_reviews")
         self.instructions = InstructionDefaultsStore(settings.storage_root / "instruction_defaults")
@@ -205,6 +218,16 @@ class PortalService:
     def chat_stream(self, sid: str, user: str, data: AskRequest) -> Iterator[dict]:
         """Streams an answer grounded in the selected knowledge base."""
         return self.conversations.chat_stream(sid, user, data)
+
+    async def direct_chat_astream(self, data: AskRequest, user: str) -> AsyncIterator[dict]:
+        """Streams a general chat answer through the async provider API."""
+        async for event in self.conversations.direct_chat_astream(data, user):
+            yield event
+
+    async def chat_astream(self, sid: str, user: str, data: AskRequest) -> AsyncIterator[dict]:
+        """Streams a knowledge-base answer through the async provider API."""
+        async for event in self.conversations.chat_astream(sid, user, data):
+            yield event
 
     def analyze(self, doc: ParsedDocument, custom_instructions: str = ""):
         """Runs the document analysis workflow."""

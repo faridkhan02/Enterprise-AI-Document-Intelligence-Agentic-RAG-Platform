@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Annotated, Any, Iterator, Literal
+from typing import Annotated, Any, AsyncIterator, Iterator, Literal
 
 from fastapi import HTTPException
 from langchain_core.output_parsers import StrOutputParser
@@ -202,6 +202,73 @@ class DocumentChatService:
             return
         raise HTTPException(422, "I couldn't tell whether your question was about the documents. Please rephrase it.")
 
+    async def general_reply_astream(
+        self, question: str, history: list[dict], documents: list[str],
+        *, allow_document_route: bool = True,
+    ) -> AsyncIterator[dict]:
+        """Streams general-chat answer text using the provider's async API."""
+        yield {"type": "status", "stage": "understanding", "text": "Understanding your question..."}
+        if self.is_small_talk(question):
+            chain = PromptManager.direct_chat() | self.models.model | StrOutputParser()
+            answer = ""
+            yield {"type": "status", "stage": "generating", "text": "Generating response..."}
+            async for chunk in chain.astream({"question": question}):
+                answer += chunk
+                if chunk:
+                    yield {"type": "delta", "text": chunk}
+            yield {"type": "route", "answer": answer}
+            return
+        if needs_document_evidence(question):
+            yield {"type": "route", "answer": None}
+            return
+        if not allow_document_route:
+            chain = PromptManager.direct_chat() | self.models.model | StrOutputParser()
+            answer = ""
+            yield {"type": "status", "stage": "generating", "text": "Generating response..."}
+            async for chunk in chain.astream({"question": question}):
+                answer += chunk
+                if chunk:
+                    yield {"type": "delta", "text": chunk}
+            yield {"type": "route", "answer": answer}
+            return
+
+        recent = "\n".join(f"{turn['role']}: {turn['content'][:1_000]}" for turn in history[-6:])
+        inputs = {"question": question, "history": recent, "documents": "\n".join(documents)}
+        for attempt in (1, 2):
+            chain = PromptManager.route_chat(retry=attempt == 2) | self.models.model | StrOutputParser()
+            raw, emitted = "", ""
+            yield {"type": "status", "stage": "generating", "text": "Generating response..."}
+            async for chunk in chain.astream(inputs):
+                raw += chunk
+                partial = partial_json_object(raw)
+                answer = partial.get("answer")
+                if partial.get("intent") != "general":
+                    continue
+                if not isinstance(answer, str):
+                    continue
+                if answer.startswith(emitted):
+                    delta = answer[len(emitted):]
+                else:
+                    if emitted:
+                        yield {"type": "reset"}
+                    delta = answer
+                emitted = answer
+                if delta:
+                    yield {"type": "delta", "text": delta}
+            try:
+                route = ChatRoute.model_validate_json(json_payload(raw))
+            except ValidationError:
+                if emitted:
+                    yield {"type": "reset"}
+                logger.warning(
+                    "chat_guardrail", reason="invalid_route", attempt=attempt,
+                    message="The model returned an invalid chat route.",
+                )
+                continue
+            yield {"type": "route", "answer": route.answer}
+            return
+        raise HTTPException(422, "I couldn't tell whether your question was about the documents. Please rephrase it.")
+
     def answer_directly(self, question: str) -> str:
         """Answers directly."""
         chain = PromptManager.direct_chat() | self.models.model | StrOutputParser()
@@ -270,6 +337,41 @@ class DocumentChatService:
         inputs = self._document_inputs(question, messages, context)
         raw, emitted = "", ""
         for chunk in chain.stream(inputs):
+            raw += chunk
+            answer = partial_json_object(raw).get("answer")
+            if not isinstance(answer, str):
+                continue
+            if answer.startswith(emitted):
+                delta = answer[len(emitted):]
+            else:
+                if emitted:
+                    yield {"type": "reset"}
+                delta = answer
+            emitted = answer
+            if delta:
+                yield {"type": "delta", "text": delta}
+        answer, cited_hits = self._validate_document_answer(raw, context)
+        if answer == NO_DOCUMENT_EVIDENCE and emitted:
+            yield {"type": "reset"}
+        yield {"type": "complete", "answer": answer, "cited_hits": cited_hits}
+
+    async def answer_astream(
+        self, question: str, hits: list[dict], history: list[dict],
+    ) -> AsyncIterator[dict]:
+        """Streams a document answer through the provider's async API."""
+        if not hits:
+            yield {"type": "complete", "answer": NO_DOCUMENT_EVIDENCE, "cited_hits": []}
+            return
+
+        messages, context = self._document_context(hits, history)
+        if not context:
+            yield {"type": "complete", "answer": NO_DOCUMENT_EVIDENCE, "cited_hits": []}
+            return
+
+        chain = PromptManager.document_chat() | self.models.model | StrOutputParser()
+        inputs = self._document_inputs(question, messages, context)
+        raw, emitted = "", ""
+        async for chunk in chain.astream(inputs):
             raw += chunk
             answer = partial_json_object(raw).get("answer")
             if not isinstance(answer, str):

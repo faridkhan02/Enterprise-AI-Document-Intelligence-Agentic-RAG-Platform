@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import datetime
 from math import isfinite
@@ -421,11 +422,17 @@ class IndexService:
                 ],
             )
 
-    def search(self, sid: str, owner: str, question: str, k: int | None = None) -> list[dict]:
+    def search(
+        self, sid: str, owner: str, question: str, k: int | None = None,
+        status_callback: Callable[[str], None] | None = None,
+    ) -> list[dict]:
         """Locks the session index and returns the best matching document passages."""
         with self.warehouse.index_locks.hold(sid):
+            k = k if k is not None else self.settings.retrieval_context_size
+            if status_callback is None:
+                return self.search_locked(sid, owner, question, k=k)
             return self.search_locked(
-                sid, owner, question, k=k if k is not None else self.settings.retrieval_context_size,
+                sid, owner, question, k=k, status_callback=status_callback,
             )
 
     def _invalidate_search_cache(self, sid: str, owner: str) -> None:
@@ -435,7 +442,10 @@ class IndexService:
             for key in keys:
                 self._search_cache.pop(key, None)
 
-    def search_locked(self, sid: str, owner: str, question: str, k: int) -> list[dict]:
+    def search_locked(
+        self, sid: str, owner: str, question: str, k: int,
+        status_callback: Callable[[str], None] | None = None,
+    ) -> list[dict]:
         """Search while the caller holds this knowledge base's index lock."""
         manifest = self.warehouse.owned(sid, owner)
         profile = self._check_index(manifest)
@@ -458,11 +468,13 @@ class IndexService:
             "retrieval_cache_miss", message="Searching this knowledge base for semantic matches and exact terms.",
             top_k=k,
         )
+        if status_callback is not None:
+            status_callback("retrieving")
         dense = self._search_chroma(sid, manifest, question, self._embedder_for(profile))
         lexical_index = self._sync_lexical(manifest)
         lexical = lexical_index.search(question, self.settings.retrieval_lexical_candidates)
         candidates = reciprocal_rank_fusion(dense, lexical)
-        ranked, rerank_status = self._rerank(question, candidates)
+        ranked, rerank_status = self._rerank(question, candidates, status_callback)
         hits = [{**hit, "score": round(hit["score"], 6)} for hit in ranked[:k]]
         logger.info(
             "hybrid_retrieval_completed", message="Combined semantic and keyword matches and selected context for the answer.",
@@ -474,12 +486,17 @@ class IndexService:
                 self._search_cache[key] = tuple(hit.copy() for hit in hits)
         return hits
 
-    def _rerank(self, question: str, candidates: list[dict]) -> tuple[list[dict], str]:
+    def _rerank(
+        self, question: str, candidates: list[dict],
+        status_callback: Callable[[str], None] | None = None,
+    ) -> tuple[list[dict], str]:
         if self.reranker is None or not candidates:
             return candidates, "skipped"
         if monotonic() < self._retry_reranker_at:
             return candidates, "fallback"
         try:
+            if status_callback is not None:
+                status_callback("reranking")
             scores = self.reranker.score(question, [hit["text"] for hit in candidates])
             if len(scores) != len(candidates) or any(not 0 <= score <= 1 for score in scores):
                 raise ValueError("The reranker returned invalid relevance scores")

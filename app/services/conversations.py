@@ -1,30 +1,32 @@
 """Conversation routing and history for general and document chat."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 from fastapi import HTTPException
+from fastapi.concurrency import run_in_threadpool
 
 from app.ai_module.document_chat import DocumentChatService, NO_KNOWLEDGE_BASE_SELECTED
 from app.ai_module.schemas import AskRequest, ChatResponse, SourceHit
 from app.ai_module.retrieval import IndexService
 from app.config.config import Settings
 from app.security import SESSION_RE
-from app.services.session_storage import SessionStorage, StoredMessage
+from app.services.session_storage import SessionManifest, SessionStorage, StoredMessage
 
 
 class ConversationService:
     """Routes chat and persists general and document histories."""
     def __init__(
         self, settings: Settings, warehouse: SessionStorage, document_chat: DocumentChatService,
-        graph, index: IndexService,
+        graph, stream_graph, index: IndexService,
     ):
         """Initializes ConversationService and stores its dependencies, settings, and runtime state."""
         self.settings = settings
         self.warehouse = warehouse
         self.document_chat = document_chat
         self.document_chat_graph = graph
+        self.document_chat_stream_graph = stream_graph
         self.index = index
 
     def read_document_history(self, sid: str) -> list[StoredMessage]:
@@ -148,6 +150,25 @@ class ConversationService:
             history = self.general_chat_history(user, data.conversation_id)
             yield from self._general_chat_stream(data, user, history, path)
 
+    async def direct_chat_astream(self, data: AskRequest, user: str) -> AsyncIterator[dict]:
+        """Streams a general chat response using the provider's async API."""
+        if data.conversation_id is None:
+            async for event in self._general_chat_astream(
+                data, user, [], allow_document_route=False,
+            ):
+                yield event
+            return
+
+        with self.warehouse.conversation_locks.hold(("general", user, data.conversation_id)):
+            path = self.warehouse.general_history_path(user)
+            history = await run_in_threadpool(
+                self.general_chat_history, user, data.conversation_id,
+            )
+            async for event in self._general_chat_astream(
+                data, user, history, path, allow_document_route=False,
+            ):
+                yield event
+
     def _general_chat_stream(
         self, data: AskRequest, user: str, history: list[StoredMessage], path: Path | None = None,
     ) -> Iterator[dict]:
@@ -164,6 +185,28 @@ class ConversationService:
         if path is not None:
             with self.warehouse.general_chat_lock:
                 self._save_chat_turns(path, self.warehouse.read_history(path), data, response)
+        yield {"type": "done", "response": response.model_dump(mode="json")}
+
+    async def _general_chat_astream(
+        self, data: AskRequest, user: str, history: list[StoredMessage],
+        path: Path | None = None, *, allow_document_route: bool = True,
+    ) -> AsyncIterator[dict]:
+        """Streams general-chat events and persists only a completed response."""
+        response = None
+        async for event in self.document_chat.general_reply_astream(
+            data.question, history, [], allow_document_route=allow_document_route,
+        ):
+            if event["type"] == "route":
+                if event["answer"] is not None:
+                    response = self._general_chat_response(event["answer"])
+            else:
+                yield event
+        if response is None:
+            response = self._no_knowledge_base_response()
+        if path is not None:
+            await run_in_threadpool(
+                self._save_general_chat_turns, path, user, data, response,
+            )
         yield {"type": "done", "response": response.model_dump(mode="json")}
 
     def _answer_general_chat(self, question: str, history: list[StoredMessage]) -> ChatResponse:
@@ -207,6 +250,13 @@ class ConversationService:
                 if title:
                     turn["conversation_title"] = title
         self.warehouse.write_json(path, (history + turns)[-40:])
+
+    def _save_general_chat_turns(
+        self, path: Path, user: str, data: AskRequest, result: ChatResponse,
+    ) -> None:
+        """Persists a completed general-chat turn under the general history lock."""
+        with self.warehouse.general_chat_lock:
+            self._save_chat_turns(path, self.warehouse.read_history(path), data, result)
 
     def chat(self, sid: str, user: str, data: AskRequest) -> ChatResponse:
         """Routes a document-chat request through retrieval and answer generation."""
@@ -301,3 +351,80 @@ class ConversationService:
                     raise HTTPException(409, "The knowledge base changed during this reply. Send your question again.")
                 self._save_chat_turns(path, self.read_document_history(sid), data, result)
             yield {"type": "done", "response": result.model_dump(mode="json")}
+
+    async def chat_astream(self, sid: str, user: str, data: AskRequest) -> AsyncIterator[dict]:
+        """Streams a document-chat answer through the async LangGraph workflow."""
+        with self.warehouse.conversation_locks.hold(("document", sid, data.conversation_id)):
+            manifest, conversation = await run_in_threadpool(
+                self._document_chat_context, sid, user, data.conversation_id,
+            )
+            path = self.warehouse.path(sid) / "history.json"
+
+            general_response = None
+            async for event in self.document_chat.general_reply_astream(
+                data.question, conversation, [doc["name"] for doc in manifest["documents"]],
+            ):
+                if event["type"] == "route":
+                    if event["answer"] is not None:
+                        general_response = self._general_chat_response(event["answer"], sid)
+                else:
+                    yield event
+
+            if general_response is not None:
+                result = general_response
+            else:
+                history = [turn for turn in conversation if turn.get("answer_kind") != "general"]
+                top_k = data.top_k if data.top_k is not None else self.settings.retrieval_context_size
+                complete = None
+                async for event in self.document_chat_stream_graph.astream(
+                    {
+                        "session_id": sid,
+                        "user": user,
+                        "question": data.question,
+                        "history": history,
+                        "top_k": top_k,
+                    },
+                    stream_mode="custom",
+                ):
+                    if event["type"] == "complete":
+                        complete = event
+                    else:
+                        yield event
+                if complete is None:
+                    raise RuntimeError("The streamed document answer did not complete.")
+                result = ChatResponse(
+                    answer=complete["answer"],
+                    sources=[
+                        SourceHit(
+                            document=hit["document"], page=hit["page"],
+                            score=hit["score"], excerpt=hit["text"][:350], sha256=hit.get("sha256"),
+                        )
+                        for hit in complete["cited_hits"]
+                    ],
+                    session_id=sid,
+                    mode=self.settings.chat_provider,
+                )
+
+            await run_in_threadpool(
+                self._save_document_chat_turns, sid, user, manifest, path, data, result,
+            )
+            yield {"type": "done", "response": result.model_dump(mode="json")}
+
+    def _document_chat_context(
+        self, sid: str, user: str, conversation_id: str | None,
+    ) -> tuple[SessionManifest, list[StoredMessage]]:
+        """Loads the owned manifest and conversation under the storage lock."""
+        with self.warehouse.lock:
+            manifest = self.warehouse.owned(sid, user)
+            conversation = self._conversation(self.read_document_history(sid), conversation_id)
+        return manifest, conversation
+
+    def _save_document_chat_turns(
+        self, sid: str, user: str, manifest: SessionManifest, path: Path,
+        data: AskRequest, result: ChatResponse,
+    ) -> None:
+        """Persists a completed document-chat turn after checking the manifest."""
+        with self.warehouse.lock:
+            if self.warehouse.owned(sid, user) != manifest:
+                raise HTTPException(409, "The knowledge base changed during this reply. Send your question again.")
+            self._save_chat_turns(path, self.read_document_history(sid), data, result)
