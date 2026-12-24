@@ -5,6 +5,8 @@ let token = ""; // Intentionally only in JS memory; not localStorage.
 let sessionKey = 'edis.activeSession';
 let accountEnabled = false;
 let conversationId = null;
+let chatAbortController = null;
+let chatFollow = true;
 const conversationIdPattern = /^[a-f0-9]{32}$/;
 const runningOperations = new Map();
 let conversationListRequest = 0;
@@ -29,11 +31,12 @@ async function request(url, options = {}, { includeHeaders = false } = {}) {
   }
   return includeHeaders ? { data, headers: response.headers } : data;
 }
-async function streamRequest(url, body, onEvent) {
+async function streamRequest(url, body, onEvent, signal) {
   const response = await fetch(url, {
     method: 'POST',
     headers: { ...headers(), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify(body),
+    signal,
   });
   if (response.status === 401 && accountEnabled) window.location.replace('/login');
   if (!response.ok) {
@@ -68,8 +71,10 @@ async function streamRequest(url, body, onEvent) {
     }
     if (buffer.trim()) dispatch(buffer);
   } catch (error) {
-    await reader.cancel();
+    await reader.cancel().catch(() => {});
     throw error;
+  } finally {
+    reader.releaseLock();
   }
 }
 async function waitForJob(jobId) {
@@ -763,12 +768,166 @@ function chatMessage(role) {
   bubble.append(resultNode('strong', 'chat-author', isUser ? 'You' : 'EDIS'));
   return bubble;
 }
+function appendInlineMarkdown(container, text) {
+  const appendText = value => {
+    const parts = value.split('\n');
+    parts.forEach((part, index) => {
+      if (part) container.append(document.createTextNode(part));
+      if (index < parts.length - 1) container.append(document.createElement('br'));
+    });
+  };
+  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[[^\]\n]+\]\((?:https?:\/\/|mailto:)[^) \n]+\))/g;
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const before = text.slice(cursor, match.index);
+    appendText(before);
+    const token = match[0];
+    if (token.startsWith('`')) {
+      container.append(resultNode('code', null, token.slice(1, -1)));
+    } else if (token.startsWith('**')) {
+      container.append(resultNode('strong', null, token.slice(2, -2)));
+    } else if (token.startsWith('~~')) {
+      container.append(resultNode('s', null, token.slice(2, -2)));
+    } else if (token.startsWith('*')) {
+      container.append(resultNode('em', null, token.slice(1, -1)));
+    } else {
+      const link = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (link) {
+        const anchor = resultNode('a', null, link[1]);
+        anchor.href = link[2];
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        container.append(anchor);
+      }
+    }
+    cursor = match.index + token.length;
+  }
+  appendText(text.slice(cursor));
+}
+function renderMarkdown(container, markdown) {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  let index = 0;
+  const appendParagraph = () => {
+    const paragraphLines = [];
+    while (index < lines.length && lines[index].trim()) {
+      paragraphLines.push(lines[index]);
+      index += 1;
+    }
+    if (!paragraphLines.length) return;
+    const paragraph = resultNode('p', null, '');
+    appendInlineMarkdown(paragraph, paragraphLines.join('\n'));
+    container.append(paragraph);
+  };
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+    if (line.startsWith('```')) {
+      const language = line.slice(3).trim();
+      index += 1;
+      const codeLines = [];
+      while (index < lines.length && !lines[index].startsWith('```')) {
+        codeLines.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      const pre = resultNode('pre', null, '');
+      const code = resultNode('code', null, codeLines.join('\n'));
+      if (language) code.dataset.language = language;
+      pre.append(code);
+      container.append(pre);
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      const node = resultNode(`h${heading[1].length}`, null, '');
+      appendInlineMarkdown(node, heading[2]);
+      container.append(node);
+      index += 1;
+      continue;
+    }
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const list = resultNode('ul', null, '');
+      while (index < lines.length && /^\s*[-*+]\s+/.test(lines[index])) {
+        const item = resultNode('li', null, '');
+        appendInlineMarkdown(item, lines[index].replace(/^\s*[-*+]\s+/, ''));
+        list.append(item);
+        index += 1;
+      }
+      container.append(list);
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const list = resultNode('ol', null, '');
+      while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index])) {
+        const item = resultNode('li', null, '');
+        appendInlineMarkdown(item, lines[index].replace(/^\s*\d+\.\s+/, ''));
+        list.append(item);
+        index += 1;
+      }
+      container.append(list);
+      continue;
+    }
+    if (line.trim().startsWith('|') && lines[index + 1]?.includes('|')) {
+      const tableLines = [];
+      while (index < lines.length && lines[index].trim().startsWith('|')) {
+        tableLines.push(lines[index]);
+        index += 1;
+      }
+      const rows = tableLines.map(row => row
+        .trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim()));
+      const separator = rows[1]?.every(cell => /^:?-+:?$/.test(cell));
+      if (separator) {
+        const table = resultNode('table', null, '');
+        const head = resultNode('thead', null, '');
+        const headRow = resultNode('tr', null, '');
+        for (const cell of rows[0]) {
+          const th = resultNode('th', null, '');
+          appendInlineMarkdown(th, cell);
+          headRow.append(th);
+        }
+        head.append(headRow);
+        table.append(head);
+        const body = resultNode('tbody', null, '');
+        for (const row of rows.slice(2)) {
+          const tr = resultNode('tr', null, '');
+          for (const cell of row) {
+            const td = resultNode('td', null, '');
+            appendInlineMarkdown(td, cell);
+            tr.append(td);
+          }
+          body.append(tr);
+        }
+        table.append(body);
+        container.append(table);
+        continue;
+      }
+      index -= tableLines.length;
+    }
+    if (line.trim().startsWith('>')) {
+      const quote = resultNode('blockquote', null, '');
+      while (index < lines.length && lines[index].trim().startsWith('>')) {
+        const text = lines[index].trim().replace(/^>\s?/, '');
+        const paragraph = resultNode('p', null, '');
+        appendInlineMarkdown(paragraph, text);
+        quote.append(paragraph);
+        index += 1;
+      }
+      container.append(quote);
+      continue;
+    }
+    appendParagraph();
+  }
+}
 function fillChatMessage(bubble, text, sources = []) {
   bubble.querySelector('.typing-indicator')?.remove();
   bubble.querySelectorAll('.chat-message-text, .sources').forEach(node => node.remove());
   if (bubble.classList.contains('chat-message-assistant')) {
-    const blocks = text.split(/(?:\r?\n[ \t]*){2,}/);
-    bubble.append(...blocks.map(block => resultNode('p', 'chat-message-text', block)));
+    const body = resultNode('div', 'chat-message-text', '');
+    renderMarkdown(body, text);
+    bubble.append(body);
   } else {
     bubble.append(resultNode('p', 'chat-message-text', text));
   }
@@ -791,9 +950,9 @@ function fillChatMessage(bubble, text, sources = []) {
   }
   bubble.append(citations);
 }
-function scrollChatToBottom() {
+function scrollChatToBottom(force = false) {
   const transcript = $('chat-history');
-  transcript.scrollTop = transcript.scrollHeight;
+  if (force || chatFollow) transcript.scrollTop = transcript.scrollHeight;
 }
 function renderConversation(history) {
   const transcript = $('chat-history');
@@ -805,7 +964,7 @@ function renderConversation(history) {
     transcript.append(bubble);
   }
   intro.hidden = history.length > 0;
-  scrollChatToBottom();
+  scrollChatToBottom(true);
 }
 function highlightSourceText(text, excerpt) {
   const container = $('source-preview-text');
@@ -867,6 +1026,14 @@ function resetConversation() {
   chatStatus('');
   $('question').value = '';
 }
+function updateChatFollow() {
+  const transcript = $('chat-history');
+  chatFollow = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 24;
+}
+$('chat-history').addEventListener('scroll', updateChatFollow, { passive: true });
+$('stop-btn').addEventListener('click', () => {
+  chatAbortController?.abort();
+});
 async function askQuestion() {
   if ($('ask-btn').disabled) return;
   const input = $('question');
@@ -875,6 +1042,9 @@ async function askQuestion() {
     return chatStatus('Enter a question between 2 and 2,000 characters.', true);
   }
   processing('ask-btn', true);
+  chatFollow = true;
+  chatAbortController = new AbortController();
+  $('stop-btn').hidden = false;
   setSourceButtons(true);
   chatStatus('Preparing your reply…');
   input.value = '';
@@ -889,13 +1059,16 @@ async function askQuestion() {
   reply.append(typing);
   const transcript = $('chat-history');
   transcript.append(userMessage, reply);
-  scrollChatToBottom();
+  scrollChatToBottom(true);
   try {
     const url = activeSession
       ? `/api/sessions/${activeSession}/chat/stream`
       : '/api/chat/stream';
     let complete = false;
     await streamRequest(url, { question, conversation_id: conversationId }, event => {
+      if (event.type === 'status') {
+        chatStatus(event.text);
+      }
       if (event.type === 'delta') {
         reply.querySelector('.typing-indicator')?.remove();
         let text = reply.querySelector('.chat-message-text');
@@ -903,7 +1076,13 @@ async function askQuestion() {
           text = resultNode('p', 'chat-message-text', '');
           reply.append(text);
         }
-        text.textContent += event.text;
+        let cursor = text.querySelector('.chat-cursor');
+        if (!cursor) {
+          cursor = resultNode('span', 'chat-cursor', '');
+          cursor.setAttribute('aria-hidden', 'true');
+          text.append(cursor);
+        }
+        text.insertBefore(document.createTextNode(event.text), cursor);
         scrollChatToBottom();
       } else if (event.type === 'reset') {
         reply.querySelector('.chat-message-text')?.remove();
@@ -915,14 +1094,14 @@ async function askQuestion() {
         loadConversations();
         scrollChatToBottom();
       }
-    });
+    }, chatAbortController.signal);
     if (!complete) throw new Error('The chat stream closed before the reply was complete.');
-    const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 24;
-    if (atBottom) transcript.scrollTop += reply.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+    scrollChatToBottom(true);
     chatStatus('');
   } catch (e) {
     reply.remove();
-    chatStatus(`Could not answer: ${e.message}`, true);
+    const stopped = e.name === 'AbortError';
+    chatStatus(stopped ? 'Generation stopped.' : `Could not answer: ${e.message}`, !stopped);
     if (!input.value) {
       input.value = question;
       userMessage.remove();
@@ -931,6 +1110,8 @@ async function askQuestion() {
       userMessage.append(resultNode('p', 'chat-status', 'Reply failed. Send this message again to retry.'));
     }
   } finally {
+    chatAbortController = null;
+    $('stop-btn').hidden = true;
     processing('ask-btn', false);
     setSourceButtons(false);
   }
