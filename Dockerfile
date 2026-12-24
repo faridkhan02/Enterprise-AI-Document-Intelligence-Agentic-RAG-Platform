@@ -24,7 +24,8 @@ RUN uv pip compile requirements.txt --no-emit-package orjson -o requirements.res
 COPY app/ ./app/
 COPY documents/ ./documents/
 # The /docs page renders this file; without it the page returns a 500 error.
-COPY README.md ./README.md
+# The /docs page renders the project README.
+COPY README ./README
 
 RUN groupadd --gid 10001 edis \
     && useradd --uid 10001 --gid edis --create-home edis \

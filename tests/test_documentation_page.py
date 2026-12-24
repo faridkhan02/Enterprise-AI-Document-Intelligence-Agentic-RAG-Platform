@@ -1,4 +1,5 @@
 import importlib
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -58,3 +59,16 @@ def test_docs_sanitizes_readme_html(client, tmp_path, monkeypatch):
     assert response.status_code == 200
     assert "<script>" not in response.text
     assert 'href="javascript:' not in response.text
+
+
+def test_workspace_streaming_frontend_has_safe_markdown_and_stop(client):
+    app_js = client.get("/static/app.js").text
+    workspace_html = (
+        Path(__file__).resolve().parents[1] / "app" / "ui" / "workspace.html"
+    ).read_text(encoding="utf-8")
+
+    assert "new AbortController()" in app_js
+    assert "renderMarkdown" in app_js
+    assert "chat-cursor" in app_js
+    assert "anchor.rel = 'noopener noreferrer'" in app_js
+    assert 'id="stop-btn"' in workspace_html
