@@ -1,5 +1,6 @@
 import importlib
 import io
+import asyncio
 import json
 import sqlite3
 import zipfile
@@ -334,9 +335,67 @@ def test_chat_stream_endpoint_returns_incremental_events(build_app):
         for line in response.text.splitlines()
         if line.startswith("data: ")
     ]
-    assert events[0] == {"type": "delta", "text": "Hello there."}
+    assert [event for event in events if event["type"] == "delta"] == [
+        {"type": "delta", "text": "Hello there."},
+    ]
     assert events[-1]["type"] == "done"
     assert events[-1]["response"]["answer"] == "Hello there."
+
+
+def test_chat_stream_provider_error_is_returned_without_internal_details(build_app):
+    app = build_app(auth_mode="sqlite")
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("private provider detail")
+        yield
+
+    app.state.portal.document_chat.general_reply_astream = fail
+    with TestClient(app) as client:
+        assert signup(client, "alice").status_code == 204
+        response = client.post("/api/chat/stream", json={"question": "Hi"})
+
+    events = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    assert response.status_code == 200
+    assert events[-1] == {
+        "type": "error",
+        "message": "The reply could not be completed. Please try again.",
+    }
+    assert "private provider detail" not in response.text
+
+
+def test_chat_stream_cancellation_closes_the_provider_iterator():
+    from app.api.routes import _chat_event_stream
+
+    cancelled = False
+
+    async def events():
+        nonlocal cancelled
+        try:
+            yield {"type": "status", "stage": "generating", "text": "Generating response..."}
+            await asyncio.Future()
+        finally:
+            cancelled = True
+
+    response = _chat_event_stream(events(), "document_chat", "Test chat")
+
+    async def cancel_stream():
+        iterator = response.body_iterator
+        await anext(iterator)
+        pending = asyncio.create_task(anext(iterator))
+        await asyncio.sleep(0)
+        pending.cancel()
+        try:
+            await pending
+        except asyncio.CancelledError:
+            pass
+        await iterator.aclose()
+
+    asyncio.run(cancel_stream())
+    assert cancelled
 
 
 def test_signin_attempt_limit_applies_per_client(build_app, monkeypatch):

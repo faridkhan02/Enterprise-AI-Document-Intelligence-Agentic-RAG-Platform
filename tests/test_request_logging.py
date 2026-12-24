@@ -91,9 +91,10 @@ def test_request_messages_describe_the_action_and_keep_private_values_out(tmp_pa
     monkeypatch.setattr(main, "DocumentIntelligenceLogger", lambda: DocumentIntelligenceLogger(tmp_path / "logs"))
     app = main.create_app(settings)
     monkeypatch.setattr(app.state.portal.document_chat, "general_reply", lambda *args, **kwargs: "Test reply")
-    monkeypatch.setattr(app.state.portal.document_chat, "general_reply_events", lambda *args: iter([
-        {"type": "route", "answer": "Test streamed reply"},
-    ]))
+    async def streamed_reply(*args, **kwargs):
+        yield {"type": "route", "answer": "Test streamed reply"}
+
+    monkeypatch.setattr(app.state.portal.document_chat, "general_reply_astream", streamed_reply)
     monkeypatch.setattr(app.state.portal, "create_dataset_knowledge_base", lambda *args: {"added_documents": 1})
     credentials = {"username": "private_user", "password": "unique private password"}
     conversation = "f" * 32

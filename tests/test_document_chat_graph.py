@@ -1,4 +1,5 @@
 import json
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import call, patch
@@ -96,6 +97,71 @@ def test_general_chat_stream_emits_answer_deltas_and_persists_result(session):
     assert [event["text"] for event in events if event["type"] == "delta"] == ["Hel", "lo!"]
     assert events[-1]["response"]["answer"] == "Hello!"
     assert portal.general_chat_history("owner", conversation_id)[-1]["content"] == "Hello!"
+
+
+def test_async_general_chat_stream_delivers_tokens_before_completion(session):
+    portal, _ = session
+    conversation_id = "d" * 32
+
+    async def chunks(_):
+        yield "Hel"
+        await asyncio.sleep(0.01)
+        yield "lo!"
+
+    portal.document_chat.models._model = RunnableLambda(chunks)
+
+    async def collect():
+        return [event async for event in portal.direct_chat_astream(
+            AskRequest(question="Hello", conversation_id=conversation_id), "owner",
+        )]
+
+    events = asyncio.run(collect())
+
+    assert [event["text"] for event in events if event["type"] == "delta"] == ["Hel", "lo!"]
+    assert events[-1]["response"]["answer"] == "Hello!"
+    assert portal.general_chat_history("owner", conversation_id)[-1]["content"] == "Hello!"
+
+
+def test_async_document_chat_stream_uses_langgraph_and_preserves_citations(session):
+    portal, session_id = session
+
+    async def chunks(prompt):
+        system = prompt.to_messages()[0].content
+        if "Decide whether" in system:
+            yield '{"intent":"document","answer":null}'
+        else:
+            yield '{"answer":"Renewal'
+            await asyncio.sleep(0.01)
+            yield ' is twelve months.","source_ids":[1]}'
+
+    portal.document_chat.models._model = RunnableLambda(chunks)
+    hits = [{
+        "document": "policy.pdf", "page": 2, "score": 0.9,
+        "text": "The renewal period is twelve months.", "sha256": "f" * 64,
+    }]
+
+    def search(*args, **kwargs):
+        callback = kwargs["status_callback"]
+        callback("retrieving")
+        callback("reranking")
+        return hits
+
+    async def collect():
+        with patch.object(portal.index, "search", side_effect=search):
+            return [event async for event in portal.chat_astream(
+                session_id, "owner",
+                AskRequest(question="Based on the uploaded documents, what is the renewal period?"),
+            )]
+
+    events = asyncio.run(collect())
+
+    assert [event["stage"] for event in events if event["type"] == "status"] == [
+        "understanding", "understanding", "searching", "retrieving", "reranking", "generating",
+    ]
+    assert "".join(event["text"] for event in events if event["type"] == "delta") == (
+        "Renewal is twelve months."
+    )
+    assert events[-1]["response"]["sources"][0]["page"] == 2
 
 
 def test_nvidia_chat_response_validation():
