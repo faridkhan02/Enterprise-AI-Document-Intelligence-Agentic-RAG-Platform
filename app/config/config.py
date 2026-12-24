@@ -61,6 +61,16 @@ class Settings:
     model_temperature: float = 0.0
     model_timeout_seconds: int = 30
     model_max_retries: int = 1
+    llm_gateway_enabled: bool = False
+    llm_gateway_chat_provider: str = "nvidia"
+    llm_gateway_analysis_provider: str = "groq"
+    llm_gateway_comparison_provider: str = "groq"
+    llm_gateway_fallback_enabled: bool = False
+    llm_gateway_fallback_providers: tuple[str, ...] = ()
+    llm_gateway_cooldown_seconds: int = 60
+    llm_gateway_backoff_base_seconds: float = 0.5
+    llm_gateway_backoff_max_seconds: float = 8.0
+    llm_gateway_request_deadline_seconds: int = 120
     max_files_per_request: int = 5
     max_dataset_files: int = 100
     max_dataset_file_mb: int = 50
@@ -143,6 +153,39 @@ class Settings:
             model_temperature=float(os.getenv("MODEL_TEMPERATURE", str(cls.model_temperature))),
             model_timeout_seconds=int(os.getenv("MODEL_TIMEOUT_SECONDS", str(cls.model_timeout_seconds))),
             model_max_retries=int(os.getenv("MODEL_MAX_RETRIES", str(cls.model_max_retries))),
+            llm_gateway_enabled=os.getenv("LLM_GATEWAY_ENABLED", "false").strip().lower() == "true",
+            llm_gateway_chat_provider=os.getenv(
+                "LLM_GATEWAY_CHAT_PROVIDER", cls.llm_gateway_chat_provider
+            ).strip().lower(),
+            llm_gateway_analysis_provider=os.getenv(
+                "LLM_GATEWAY_ANALYSIS_PROVIDER", cls.llm_gateway_analysis_provider
+            ).strip().lower(),
+            llm_gateway_comparison_provider=os.getenv(
+                "LLM_GATEWAY_COMPARISON_PROVIDER", cls.llm_gateway_comparison_provider
+            ).strip().lower(),
+            llm_gateway_fallback_enabled=os.getenv(
+                "LLM_GATEWAY_FALLBACK_ENABLED", "false"
+            ).strip().lower() == "true",
+            llm_gateway_fallback_providers=tuple(
+                provider.strip().lower()
+                for provider in os.getenv("LLM_GATEWAY_FALLBACK_PROVIDERS", "").split(",")
+                if provider.strip()
+            ),
+            llm_gateway_cooldown_seconds=int(
+                os.getenv("LLM_GATEWAY_COOLDOWN_SECONDS", str(cls.llm_gateway_cooldown_seconds))
+            ),
+            llm_gateway_backoff_base_seconds=float(
+                os.getenv("LLM_GATEWAY_BACKOFF_BASE_SECONDS", str(cls.llm_gateway_backoff_base_seconds))
+            ),
+            llm_gateway_backoff_max_seconds=float(
+                os.getenv("LLM_GATEWAY_BACKOFF_MAX_SECONDS", str(cls.llm_gateway_backoff_max_seconds))
+            ),
+            llm_gateway_request_deadline_seconds=int(
+                os.getenv(
+                    "LLM_GATEWAY_REQUEST_DEADLINE_SECONDS",
+                    str(cls.llm_gateway_request_deadline_seconds),
+                )
+            ),
             max_files_per_request=int(os.getenv("MAX_FILES_PER_REQUEST", str(cls.max_files_per_request))),
             max_dataset_files=int(os.getenv("MAX_DATASET_FILES", str(cls.max_dataset_files))),
             max_dataset_file_mb=int(os.getenv("MAX_DATASET_FILE_MB", str(cls.max_dataset_file_mb))),
@@ -186,6 +229,21 @@ class Settings:
             raise ValueError("NVIDIA_API_KEY required for NVIDIA models")
         if "openai" in (self.llm_provider, self.chat_provider) and not self.openai_api_key:
             raise ValueError("OPENAI_API_KEY required for OpenAI models")
+        if self.llm_gateway_enabled:
+            gateway_providers = (
+                self.llm_gateway_chat_provider,
+                self.llm_gateway_analysis_provider,
+                self.llm_gateway_comparison_provider,
+                *self.llm_gateway_fallback_providers,
+            )
+            if "google" in gateway_providers and not self.google_api_key:
+                raise ValueError("GOOGLE_API_KEY required for gateway Google models")
+            if "groq" in gateway_providers and not self.groq_api_key:
+                raise ValueError("GROQ_API_KEY required for gateway Groq models")
+            if "nvidia" in gateway_providers and not self.nvidia_api_key:
+                raise ValueError("NVIDIA_API_KEY required for gateway NVIDIA models")
+            if "openai" in gateway_providers and not self.openai_api_key:
+                raise ValueError("OPENAI_API_KEY required for gateway OpenAI models")
         limits = (
             self.max_upload_mb,
             self.max_pages,
@@ -216,6 +274,26 @@ class Settings:
             raise ValueError("COHERE_API_KEY is required for the Cohere reranker")
         if not isfinite(self.model_temperature) or not 0 <= self.model_temperature <= 1 or not 0 <= self.model_max_retries <= 3:
             raise ValueError("Model temperature must be 0 to 1 and model retries 0 to 3")
+        gateway_providers = (
+            self.llm_gateway_chat_provider,
+            self.llm_gateway_analysis_provider,
+            self.llm_gateway_comparison_provider,
+            *self.llm_gateway_fallback_providers,
+        )
+        if any(provider not in ("google", "groq", "nvidia", "openai") for provider in gateway_providers):
+            raise ValueError("LLM gateway providers must be google, groq, nvidia or openai")
+        if self.llm_gateway_fallback_enabled and not self.llm_gateway_fallback_providers:
+            raise ValueError("LLM_GATEWAY_FALLBACK_PROVIDERS is required when fallback is enabled")
+        if min(
+            self.llm_gateway_cooldown_seconds,
+            self.llm_gateway_request_deadline_seconds,
+        ) < 1:
+            raise ValueError("LLM gateway cooldown and deadline must be positive")
+        if not (
+            0 < self.llm_gateway_backoff_base_seconds
+            <= self.llm_gateway_backoff_max_seconds
+        ):
+            raise ValueError("LLM gateway backoff base must be positive and no greater than its maximum")
         if not 1 <= self.chunk_overlap < self.chunk_size:
             raise ValueError("CHUNK_OVERLAP must be >= 1 and < CHUNK_SIZE")
         if "*" in self.cors_origins:

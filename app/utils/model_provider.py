@@ -18,6 +18,11 @@ class ModelProvider:
     def model(self):
         """Creates or returns the cached model for the selected provider."""
         if self._model is None:
+            if self.settings.llm_gateway_enabled:
+                from app.utils.llm_gateway import GatewayRunnable, LiteLLMGateway
+
+                self._model = GatewayRunnable(LiteLLMGateway(self.settings, self.provider))
+                return self._model
             generation = {
                 "temperature": self.settings.model_temperature,
                 "timeout": self.settings.model_timeout_seconds,

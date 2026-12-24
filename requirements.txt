@@ -22,6 +22,7 @@ langchain-google-genai==4.5.3
 langchain-openai==1.8.5
 langgraph==1.2.24
 langsmith==0.16.0
+litellm==1.80.17
 # Patched implementation for transitive orjson imports. Exclude upstream orjson at install time.
 meteorjson[orjson]==3.13.0
 huggingface-hub>=1.0,<3
