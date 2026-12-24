@@ -86,7 +86,8 @@ def test_gateway_retries_transient_failures():
         gateway_settings(model_max_retries=2), "nvidia", router=router,
     )
 
-    assert gateway.invoke([{"role": "user", "content": "hello"}]) == "ok"
+    with patch.object(gateway, "_backoff", return_value=0):
+        assert gateway.invoke([{"role": "user", "content": "hello"}]) == "ok"
     assert [call["model"] for call in router.calls] == ["nvidia", "nvidia", "nvidia"]
 
 
