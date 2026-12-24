@@ -1,4 +1,4 @@
-# Enterprise Document Intelligence System (EDIS)
+# Enterprise Document Intelligence System
 
 ### An Agentic RAG Platform for Intelligent Document Analysis, Retrieval, and Comparison
 
@@ -16,7 +16,7 @@ Traditional document management systems primarily store and retrieve files. EDIS
 
 Users can upload documents, build a knowledge base, ask questions, analyze individual documents, and compare different versions of documents.
 
-### Key Capabilities
+## Key Features
 
 | Feature | Description |
 |---|---|
@@ -29,6 +29,65 @@ Users can upload documents, build a knowledge base, ask questions, analyze indiv
 | Document Comparison | Identify added, removed, changed, and unchanged content |
 | Human Review | Approve results or request changes |
 | Persistent Storage | Maintain accounts, sessions, and review records |
+
+### Core Modules
+
+#### 1. Document Ingestion
+
+**Purpose:** Convert uploaded documents into searchable content.
+
+**How it works:**
+- Accepts PDF, DOCX, and TXT files.
+- Extracts document text.
+- Splits content into manageable chunks.
+- Generates local embeddings.
+- Stores document representations in ChromaDB.
+
+#### Document Chat
+
+**Purpose:** Answer user questions using uploaded document knowledge.
+
+**How it works:**
+- Receives a natural-language question.
+- Searches the knowledge base using hybrid retrieval.
+- Combines and reranks relevant results.
+- Sends retrieved context to the configured language model.
+- Returns a contextual response.
+
+#### 3. Document Analysis
+
+**Purpose:** Extract structured insights from an individual document.
+
+The analysis workflow generates information such as:
+- Document title.
+- Summary.
+- Keywords.
+- Language.
+- Page count.
+
+Pydantic schemas validate the structured output.
+
+#### 4. Document Comparison
+
+**Purpose:** Compare a reference document with an updated document.
+
+The comparison workflow identifies:
+- Added content.
+- Removed content.
+- Modified content.
+- Unchanged content.
+
+It uses document alignment and AI-powered processing to produce structured comparison results.
+
+#### 5. Human Review
+
+**Purpose:** Allow users to review and record decisions about generated results.
+
+Users can:
+- Approve a result.
+- Request changes.
+- Add review notes.
+- Maintain review history.
 
 ---
 
@@ -178,67 +237,6 @@ project-01-Enterprise-document-intelligent-system/
 ├── requirements.txt
 └── README
 ```
-
----
-
-## Core Modules
-
-### 1. Document Ingestion
-
-**Purpose:** Convert uploaded documents into searchable content.
-
-**How it works:**
-- Accepts PDF, DOCX, and TXT files.
-- Extracts document text.
-- Splits content into manageable chunks.
-- Generates local embeddings.
-- Stores document representations in ChromaDB.
-
-### 2. Intelligent Document Chat
-
-**Purpose:** Answer user questions using uploaded document knowledge.
-
-**How it works:**
-- Receives a natural-language question.
-- Searches the knowledge base using hybrid retrieval.
-- Combines and reranks relevant results.
-- Sends retrieved context to the configured language model.
-- Returns a contextual response.
-
-### 3. Document Analysis
-
-**Purpose:** Extract structured insights from an individual document.
-
-The analysis workflow generates information such as:
-- Document title.
-- Summary.
-- Keywords.
-- Language.
-- Page count.
-
-Pydantic schemas validate the structured output.
-
-### 4. Document Comparison
-
-**Purpose:** Compare a reference document with an updated document.
-
-The comparison workflow identifies:
-- Added content.
-- Removed content.
-- Modified content.
-- Unchanged content.
-
-It uses document alignment and AI-powered processing to produce structured comparison results.
-
-### 5. Human Review
-
-**Purpose:** Allow users to review and record decisions about generated results.
-
-Users can:
-- Approve a result.
-- Request changes.
-- Add review notes.
-- Maintain review history.
 
 ---
 
