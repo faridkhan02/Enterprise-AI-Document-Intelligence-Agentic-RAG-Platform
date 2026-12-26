@@ -271,6 +271,10 @@ python -m venv env
 python -m pip install -r requirements.txt
 ```
 
+`requirements.txt` is the single source for runtime, testing, development,
+security, and RAGAS evaluation dependencies. Docker resolves its transitive
+dependencies during the image build; no separate requirements file is needed.
+
 ### 4. Configure Environment Variables
 
 Create your local `.env` file using `env.example`.
@@ -352,6 +356,9 @@ Run the test suite:
 ```bash
 python -m pytest -q tests
 ```
+
+The test runner and RAGAS 0.4.4 evaluation dependency are installed from the
+same `requirements.txt`.
 
 Run the offline document-chat evaluation:
 

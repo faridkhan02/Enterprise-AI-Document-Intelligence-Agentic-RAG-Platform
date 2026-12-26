@@ -1,7 +1,7 @@
 """Small, documented FastAPI interface; no path traversal or exception detail leakage."""
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import contextmanager
 import json
 from time import perf_counter
