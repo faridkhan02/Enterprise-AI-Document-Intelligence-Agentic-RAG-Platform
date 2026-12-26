@@ -1,8 +1,6 @@
 import asyncio
 import os
 from collections import deque
-from contextlib import asynccontextmanager, contextmanager
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
