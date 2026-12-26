@@ -1,37 +1,54 @@
-# Application runtime.
+# Web application and runtime.
 fastapi==0.165.0
 uvicorn==0.35.0
+starlette>=1.6,<2
+python-multipart==0.0.34
+pydantic>=2.9,<3
+email-validator>=2.2,<3
+PyJWT>=2.8,<3
+python-dotenv>=1.2.2,<2
+structlog>=24.4,<27
+cachetools>=7.1.1,<8
+
+# Document parsing, rendering and sanitization.
 Markdown>=3.8,<4
 bleach>=6.2,<7
-python-dotenv>=1.2.2,<2
-python-multipart==0.0.34
 PyMuPDF==1.26.3
 docx2txt==0.9
 python-docx>=1.1,<2
 reportlab>=4.2,<5
-PyJWT>=2.8,<3
-pydantic>=2.9,<3
-email-validator>=2.2,<3
-structlog>=24.4,<27
-cachetools==6.2.4
 
-# Hosted LLM and embedding providers.
+# Hosted LLM, provider SDK and embedding integrations.
 langchain-core==1.8.5
 langchain-groq==1.2.1
 langchain-google-genai==4.5.3
 langchain-openai==1.8.5
 langgraph==1.2.24
 langsmith==0.16.0
-litellm==1.80.17
-# Patched implementation for transitive orjson imports. Exclude upstream orjson at install time.
-meteorjson[orjson]==3.13.0
+litellm==1.115.1
+google-genai>=3,<4
+groq>=1.7,<2
+openai>=1.104.1,<4
+# Patched orjson implementation. Keep the upstream orjson package out of the install.
+meteorjson==3.13.0
+meteorjson-orjson==0.1.0
 huggingface-hub>=1.0,<3
 fastembed>=0.9,<1
+typing-extensions>=4.12,<5
 
 # Vector database.
 chromadb>=1.0,<2
 
-# Runtime for the standalone downloader and hosted HTTP integrations.
+# Standalone downloader and hosted HTTP integrations.
 streamlit>=1.45,<2
 requests>=2.32,<3
 httpx>=0.27,<1
+
+# RAGAS evaluation.
+ragas==0.4.4
+
+# Testing and development tools.
+pytest>=8.3,<10
+flake8==7.3.0
+pip-audit>=2.9,<3
+bandit>=1.8,<2

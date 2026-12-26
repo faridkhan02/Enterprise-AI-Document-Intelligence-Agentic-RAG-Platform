@@ -1,26 +1,70 @@
+# Git and CI/CD
 .git
 .github
+.gitignore
+
+# Cloud credentials and AI tools
 .aws
 .agents
 .codex
+
+# Virtual environments
 env/
 .venv/
+venv/
+
+# Environment variables and secrets
 .env
 .env.*
 **/.env
 **/.env.*
-**/__pycache__
+**/*.pem
+**/*.key
+
+# Python cache
+**/__pycache__/
 **/*.py[cod]
-.pytest_cache
-.mypy_cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE configuration
+.vscode/
+.idea/
+
+# Application-generated data
 output/
-documents/storage/
 logs/
 runtime_data/
-tests/
-requirements-dev.txt
-requirements*.resolved.txt
-data_downloading_script/
+documents/
 documents_archieve/
+**/*.sqlite3
+**/*.db
+
+# Testing and coverage
+tests/
+.coverage
+htmlcov/
+coverage.xml
+
+# Generated dependency files
+requirements*.resolved.txt
+
+# Build artifacts
+build/
+dist/
+**/*.egg-info/
+
+# Unnecessary project folders
+data_downloading_script/
 handwritten_notes/
 edis_probelem_statement_and_diagram/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.log
+*.tmp
+*.bak

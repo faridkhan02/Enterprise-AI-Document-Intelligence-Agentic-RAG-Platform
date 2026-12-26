@@ -71,6 +71,15 @@ class Settings:
     llm_gateway_backoff_base_seconds: float = 0.5
     llm_gateway_backoff_max_seconds: float = 8.0
     llm_gateway_request_deadline_seconds: int = 120
+    ragas_enabled: bool = False
+    ragas_judge_provider: str = "groq"
+    ragas_top_k: int = 5
+    ragas_max_concurrency: int = 1
+    ragas_timeout_seconds: int = 60
+    ragas_max_retries: int = 2
+    ragas_request_delay_seconds: float = 1.0
+    ragas_max_backoff_seconds: float = 30.0
+    ragas_evaluation_deadline_seconds: int = 600
     max_files_per_request: int = 5
     max_dataset_files: int = 100
     max_dataset_file_mb: int = 50
@@ -186,6 +195,38 @@ class Settings:
                     str(cls.llm_gateway_request_deadline_seconds),
                 )
             ),
+            ragas_enabled=os.getenv("RAGAS_ENABLED", "false").strip().lower() == "true",
+            ragas_judge_provider=os.getenv(
+                "RAGAS_JUDGE_PROVIDER", cls.ragas_judge_provider
+            ).strip().lower(),
+            ragas_top_k=int(os.getenv("RAGAS_TOP_K", str(cls.ragas_top_k))),
+            ragas_max_concurrency=int(
+                os.getenv("RAGAS_MAX_CONCURRENCY", str(cls.ragas_max_concurrency))
+            ),
+            ragas_timeout_seconds=int(
+                os.getenv("RAGAS_TIMEOUT_SECONDS", str(cls.ragas_timeout_seconds))
+            ),
+            ragas_max_retries=int(
+                os.getenv("RAGAS_MAX_RETRIES", str(cls.ragas_max_retries))
+            ),
+            ragas_request_delay_seconds=float(
+                os.getenv(
+                    "RAGAS_REQUEST_DELAY_SECONDS",
+                    str(cls.ragas_request_delay_seconds),
+                )
+            ),
+            ragas_max_backoff_seconds=float(
+                os.getenv(
+                    "RAGAS_MAX_BACKOFF_SECONDS",
+                    str(cls.ragas_max_backoff_seconds),
+                )
+            ),
+            ragas_evaluation_deadline_seconds=int(
+                os.getenv(
+                    "RAGAS_EVALUATION_DEADLINE_SECONDS",
+                    str(cls.ragas_evaluation_deadline_seconds),
+                )
+            ),
             max_files_per_request=int(os.getenv("MAX_FILES_PER_REQUEST", str(cls.max_files_per_request))),
             max_dataset_files=int(os.getenv("MAX_DATASET_FILES", str(cls.max_dataset_files))),
             max_dataset_file_mb=int(os.getenv("MAX_DATASET_FILE_MB", str(cls.max_dataset_file_mb))),
@@ -294,6 +335,31 @@ class Settings:
             <= self.llm_gateway_backoff_max_seconds
         ):
             raise ValueError("LLM gateway backoff base must be positive and no greater than its maximum")
+        if self.ragas_judge_provider not in ("google", "groq", "nvidia", "openai"):
+            raise ValueError("RAGAS judge provider must be google, groq, nvidia or openai")
+        if not 1 <= self.ragas_top_k <= 12:
+            raise ValueError("RAGAS top-k must be between 1 and 12")
+        if self.ragas_max_concurrency != 1:
+            raise ValueError("RAGAS max concurrency must be 1")
+        if (
+            not 1 <= self.ragas_timeout_seconds <= 60
+            or not 0 <= self.ragas_max_retries <= 2
+            or self.ragas_request_delay_seconds < 0
+            or not 0 < self.ragas_max_backoff_seconds <= 30
+            or not 1 <= self.ragas_evaluation_deadline_seconds <= 600
+        ):
+            raise ValueError("RAGAS timeout, retry and deadline values are invalid")
+        if self.ragas_enabled:
+            judge_keys = {
+                "google": self.google_api_key,
+                "groq": self.groq_api_key,
+                "nvidia": self.nvidia_api_key,
+                "openai": self.openai_api_key,
+            }
+            if not judge_keys[self.ragas_judge_provider]:
+                raise ValueError(
+                    f"{self.ragas_judge_provider.upper()}_API_KEY required for the RAGAS judge"
+                )
         if not 1 <= self.chunk_overlap < self.chunk_size:
             raise ValueError("CHUNK_OVERLAP must be >= 1 and < CHUNK_SIZE")
         if "*" in self.cors_origins:
