@@ -75,7 +75,10 @@
 
   function correctSpelling(value) {
     return String(value ?? '').replace(/[A-Za-z]+/g, token => {
-      const correction = SPELLING_CORRECTIONS[token.toLocaleLowerCase()];
+      const normalizedToken = token.toLocaleLowerCase();
+      const correction = Object.hasOwn(SPELLING_CORRECTIONS, normalizedToken)
+        ? SPELLING_CORRECTIONS[normalizedToken]
+        : undefined;
       return correction ? preserveCase(token, correction) : token;
     });
   }
@@ -153,6 +156,7 @@
     if (!normalizedQuery || !normalizedCandidate) return -1;
     if (normalizedCandidate.startsWith(normalizedQuery)) return 1000;
 
+    if (normalizedQuery.length < 4) return -1;
     const prefixLength = Math.min(normalizedQuery.length, normalizedCandidate.length);
     const distance = editDistance(normalizedQuery, normalizedCandidate.slice(0, prefixLength));
     const tolerance = Math.max(2, Math.floor(normalizedQuery.length / 3));
