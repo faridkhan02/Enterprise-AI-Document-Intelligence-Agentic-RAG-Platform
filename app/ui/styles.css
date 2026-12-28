@@ -289,8 +289,13 @@ textarea:focus { border-color: rgba(92, 137, 255, .68); box-shadow: 0 0 0 3px rg
 textarea::placeholder { color: #657590; }
 .chat-composer { min-width: 0; flex: 0 0 auto; padding: .85rem 0 0; border-top: 1px solid var(--line); }
 .composer-row { display: flex; align-items: flex-end; gap: .65rem; }
-.composer-row label { flex: 1; min-width: 0; }
+.composer-row label { position: relative; flex: 1; min-width: 0; }
 .composer-row .button { padding-inline: .8rem; }
+.chat-suggestions { position: absolute; z-index: 30; right: 0; bottom: calc(100% + .35rem); left: 0; display: grid; gap: .2rem; max-height: 15rem; overflow-y: auto; padding: .35rem; border: 1px solid var(--line-strong); border-radius: .75rem; background: #0b1428; box-shadow: 0 .8rem 2.2rem rgba(0, 0, 0, .42); }
+.chat-suggestions[hidden] { display: none; }
+.chat-suggestion { width: 100%; padding: .55rem .65rem; color: var(--text); border: 0; border-radius: .55rem; background: transparent; font: inherit; font-size: .78rem; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.chat-suggestion:hover, .chat-suggestion[aria-selected="true"] { color: #ffffff; background: rgba(78, 124, 255, .22); }
+.chat-suggestion:focus-visible { outline: 2px solid #8caeff; outline-offset: -2px; }
 .chat-keys { margin-top: .4rem; color: var(--muted); font-size: .69rem; }
 .chat-status { margin-top: .4rem; color: var(--muted-strong); font-size: .8rem; overflow-wrap: anywhere; }
 .chat-status:empty { margin: 0; }

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=workspace-polish-1" />
+  <link rel="stylesheet" href="/static/styles.css?v=workspace-suggestions-1" />
   <link rel="stylesheet" href="/static/workspace-account.css?v=free-plan-1" />
 </head>
 <body class="workspace-app">
@@ -195,7 +195,8 @@
                 <div class="composer-row">
                   <label for="question">
                     <span class="visually-hidden">Your message</span>
-                    <textarea id="question" rows="2" placeholder="Message EDIS" aria-describedby="chat-keys"></textarea>
+                    <textarea id="question" rows="2" placeholder="Message EDIS" aria-describedby="chat-keys" aria-controls="chat-suggestions" aria-autocomplete="list" spellcheck="true" autocorrect="on" autocapitalize="sentences"></textarea>
+                    <div id="chat-suggestions" class="chat-suggestions" role="listbox" aria-label="Chat suggestions" hidden></div>
                   </label>
                   <button id="ask-btn" class="button button-primary" type="submit">
                     <span>Send</span>
@@ -205,7 +206,7 @@
                     Stop generating
                   </button>
                 </div>
-                <p id="chat-keys" class="chat-keys">Enter to send · Shift+Enter for a new line</p>
+                <p id="chat-keys" class="chat-keys">Enter to send · Shift+Enter for a new line · ↑/↓ to navigate · Tab to accept</p>
                 <p id="chat-status" class="chat-status" role="status"></p>
             </form>
           </article>
@@ -453,6 +454,7 @@
   </div>
 
   <script src="/static/workspace-account.js?v=free-plan-1"></script>
-  <script src="/static/app.js?v=workspace-polish-1"></script>
+  <script src="/static/chat-suggestions.js?v=edis-chat-suggestions-1"></script>
+  <script src="/static/app.js?v=workspace-suggestions-1"></script>
 </body>
 </html>

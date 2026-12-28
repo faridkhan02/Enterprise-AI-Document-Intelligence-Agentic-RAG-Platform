@@ -50,6 +50,14 @@ jobs:
       - name: Check Python errors with Flake8
         run: python -m flake8 --select E9,F app data_downloading_script tests
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Run JavaScript tests
+        run: node --test tests/js/chat-suggestions.test.js
+
       - name: Run pytest
         run: python -m pytest -q tests
 
