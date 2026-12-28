@@ -709,10 +709,10 @@ $('knowledge-base-delete').addEventListener('click', async () => {
 });
 async function restoreGeneralChat() {
   showChatScope();
-  renderConversation([]);
-  loadConversations();
   const savedId = savedConversationId();
   startConversation(savedId);
+  renderConversation([]);
+  loadConversations();
   if (savedId) {
     const { history } = await request(`/api/chat/history/${savedId}`);
     if (activeSession || conversationId !== savedId) return;
@@ -964,7 +964,16 @@ function renderConversation(history) {
     transcript.append(bubble);
   }
   intro.hidden = history.length > 0;
+  updateChatSuggestionContext(history);
   scrollChatToBottom(true);
+}
+function updateChatSuggestionContext(history) {
+  const session = knowledgeBases.find(item => item.session_id === activeSession);
+  chatSuggestions.setContext({
+    scopeKey: `${activeSession ?? 'general'}:${conversationId ?? ''}`,
+    documentNames: session?.documents?.map(document => document.name) ?? [],
+    history,
+  });
 }
 function highlightSourceText(text, excerpt) {
   const container = $('source-preview-text');
@@ -1047,6 +1056,7 @@ async function askQuestion() {
   $('stop-btn').hidden = false;
   setSourceButtons(true);
   chatStatus('Preparing your reply…');
+  chatSuggestions.dismiss();
   input.value = '';
   input.focus();
   $('chat-intro').hidden = true;
@@ -1098,6 +1108,7 @@ async function askQuestion() {
     if (!complete) throw new Error('The chat stream closed before the reply was complete.');
     scrollChatToBottom(true);
     chatStatus('');
+    chatSuggestions.addHistory(question);
   } catch (e) {
     reply.remove();
     const stopped = e.name === 'AbortError';
@@ -1120,13 +1131,12 @@ $('chat-form').addEventListener('submit', event => {
   event.preventDefault();
   askQuestion();
 });
-restoreSession();
-$('question').addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-    event.preventDefault();
-    askQuestion();
-  }
+const chatSuggestions = ChatSuggestions.mount({
+  input: $('question'),
+  list: $('chat-suggestions'),
+  onSend: askQuestion,
 });
+restoreSession();
 
 function resultNode(tag, className, text) {
   const element = document.createElement(tag);

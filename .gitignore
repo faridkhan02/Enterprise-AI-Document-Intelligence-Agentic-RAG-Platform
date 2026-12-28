@@ -14,6 +14,8 @@ runtime_data/
 /documents/storage/
 /tests/*
 !/tests/test_*.py
+!/tests/js/
+!/tests/js/*.test.js
 /data_downloading_script/downloads/
 .pytest_cache/
 .DS_Store
