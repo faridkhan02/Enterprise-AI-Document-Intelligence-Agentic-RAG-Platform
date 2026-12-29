@@ -8,6 +8,7 @@ import csv
 import json
 import random
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -17,7 +18,8 @@ from importlib.metadata import PackageNotFoundError, version
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic, perf_counter
+from threading import Thread
+from time import monotonic, perf_counter, sleep
 from typing import Any, Literal
 from unittest.mock import patch
 from uuid import uuid4
@@ -25,14 +27,20 @@ from uuid import uuid4
 import chromadb
 from langsmith import tracing_context
 from pydantic import BaseModel, Field, model_validator
+from structlog import get_logger
 
 from app.ai_module.document_chat import DocumentChatService
 from app.ai_module.document_ingestion import LocalHuggingFaceEmbeddings, parse_bytes
-from app.ai_module.evals import HANDBOOK, handbook_bytes
+from app.ai_module.evals import (
+    HANDBOOK,
+    enterprise_benchmark_document_bytes,
+    handbook_bytes,
+)
 from app.ai_module.prompt_manager import PromptManager
 from app.ai_module.schemas import AskRequest
 from app.config.config import Settings
 from app.services.document_workflows import PortalService
+from app.utils.custom_logger import LOGGER_NAME
 
 RAGAS_METRIC_NAMES = (
     "faithfulness",
@@ -60,7 +68,34 @@ DEFAULT_THRESHOLDS = {
     "routing_accuracy": 1.0,
 }
 DATASET_VERSION = "edis-synthetic-handbook-v1"
+BENCHMARK_DATASET_VERSION = "edis-enterprise-benchmark-v1"
+BENCHMARK_DATASET_PATH = Path(__file__).with_name("ragas_benchmark_v1.json")
 EVAL_USER = "offline-ragas-evaluation"
+logger = get_logger(LOGGER_NAME)
+
+
+class _DaemonThreadExecutor(ThreadPoolExecutor):
+    """Runs detached provider work without blocking loop shutdown."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        future = Future()
+
+        def run():
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as error:
+                future.set_exception(error)
+            else:
+                future.set_result(result)
+
+        Thread(target=run, daemon=True).start()
+        return future
+
+    def shutdown(self, wait=True, *, cancel_futures=False):
+        """Detaches provider threads; Python cannot cancel running threads."""
+        return None
 
 
 def _exception_chain(error: BaseException) -> list[BaseException]:
@@ -141,6 +176,39 @@ def _provider_exception_type(error: BaseException) -> str:
     return type(error).__name__
 
 
+def _is_transient_generation_error(error: BaseException) -> bool:
+    """Identifies provider failures safe to retry during generation."""
+    transient_types = {
+        "APIConnectionError",
+        "APITimeoutError",
+        "ConnectError",
+        "InternalServerError",
+        "OpenAITimeoutError",
+        "RateLimitError",
+        "ReadTimeout",
+        "RemoteProtocolError",
+        "ServiceUnavailableError",
+        "TimeoutError",
+        "TimeoutException",
+        "WriteTimeout",
+    }
+    chain = _exception_chain(error)
+    if any(
+        type(item).__name__ == "InstructorRetryException" for item in chain
+    ):
+        return False
+    for item in chain:
+        if _status_code(item) in (408, 429, 500, 502, 503, 504):
+            return True
+        if type(item).__name__ in transient_types:
+            return True
+    return False
+
+
+class _EvaluationDeadlineExceeded(TimeoutError):
+    """Signals that the evaluation deadline expired during generation."""
+
+
 class EvaluationSetupError(RuntimeError):
     """An evaluation setup problem that should stop the CLI."""
 
@@ -150,6 +218,13 @@ class EvaluationDatasetCase(BaseModel):
     case_id: str = Field(min_length=1, max_length=100)
     user_input: str = Field(min_length=1, max_length=2000)
     expected_answer_kind: Literal["document", "general"]
+    case_category: Literal[
+        "factual",
+        "paraphrased",
+        "multi_document",
+        "missing_evidence",
+        "general",
+    ] | None = None
     reference: str | None = None
     expected_document: str | None = None
     expected_page: int | None = Field(default=None, ge=1)
@@ -169,6 +244,24 @@ class EvaluationDataset(BaseModel):
     """Validated JSON or JSONL evaluation dataset."""
     dataset_version: str = Field(min_length=1, max_length=100)
     cases: list[EvaluationDatasetCase] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_dataset_cases(self):
+        """Requires unique IDs and evidence metadata for reference answers."""
+        case_ids = [case.case_id for case in self.cases]
+        if len(set(case_ids)) != len(case_ids):
+            raise ValueError("case_id values must be unique")
+        for case in self.cases:
+            if case.reference is None:
+                continue
+            primary_evidence = (
+                f"{case.expected_document}#page={case.expected_page}"
+            )
+            if primary_evidence not in case.expected_evidence_ids:
+                raise ValueError(
+                    f"{case.case_id} reference evidence must include its expected document page"
+                )
+        return self
 
 
 class EvaluationResult(BaseModel):
@@ -285,6 +378,11 @@ def load_dataset(path: Path | None = None) -> EvaluationDataset:
         return EvaluationDataset.model_validate(payload)
     except (OSError, json.JSONDecodeError, ValueError) as error:
         raise EvaluationSetupError(f"Could not validate dataset {path}: {type(error).__name__}") from error
+
+
+def benchmark_dataset() -> EvaluationDataset:
+    """Loads the versioned 20-case enterprise benchmark."""
+    return load_dataset(BENCHMARK_DATASET_PATH)
 
 
 def parse_metric_selection(value: str | None) -> tuple[str, ...]:
@@ -442,22 +540,32 @@ def build_ragas_metrics(settings: Settings) -> dict[str, Any]:
     elif provider == "google":
         try:
             from google import genai
+            from google.genai import types
         except ImportError as error:
             raise EvaluationSetupError(
                 "Google judge support requires the Google GenAI package."
             ) from error
-        client = genai.Client(api_key=settings.google_api_key)
+        client = genai.Client(
+            api_key=settings.google_api_key,
+            http_options=types.HttpOptions(
+                timeout=int(settings.ragas_timeout_seconds * 1000)
+            ),
+        )
     else:
         raise EvaluationSetupError(f"Unsupported RAGAS judge provider: {provider}")
 
+    llm_kwargs = {
+        "temperature": 0,
+        "max_tokens": 1024,
+        "max_retries": 0,
+    }
+    if provider != "google":
+        llm_kwargs["timeout"] = settings.ragas_timeout_seconds
     llm = llm_factory(
         model,
         provider=provider,
         client=client,
-        temperature=0,
-        max_tokens=1024,
-        timeout=settings.ragas_timeout_seconds,
-        max_retries=0,
+        **llm_kwargs,
     )
     class ModernRagasFastEmbedAdapter(
         RagasFastEmbedAdapter,
@@ -493,6 +601,7 @@ class RagasMetricRunner:
         )
         self.max_concurrency = min(max_concurrency, 1)
         self.max_retries = min(max_retries, 2)
+        self.generation_max_retries = 0
         self.request_delay_seconds = request_delay_seconds
         self.max_backoff_seconds = min(max_backoff_seconds, 30.0)
         self.deadline_seconds = min(deadline_seconds, 600)
@@ -586,6 +695,13 @@ class RagasMetricRunner:
                     )
                 return metric_name, value, None, None, False, None
             except Exception as error:
+                if type(error).__name__ == "TimeoutError":
+                    logger.warning(
+                        "ragas_provider_timeout",
+                        case_id=case.case_id,
+                        metric_name=metric_name,
+                        provider_exception=_provider_exception_type(error),
+                    )
                 transient, retry_after = _rate_limit_details(error)
                 rate_limited = rate_limited or transient
                 nested_retry = any(
@@ -655,12 +771,55 @@ class RagasMetricRunner:
         self._request_lock = asyncio.Lock()
         self._last_request_at = 0.0
         names = tuple(selected_metrics or self.selected_metrics)
-        outcomes = await asyncio.gather(*[
-            self._score_one(
-                semaphore, name, case, response, contexts, reference
-            )
+        if monotonic() >= self._deadline_at:
+            self.deadline_exceeded = True
+            outcomes = [
+                (name, None, "TimeoutError", None, False, "TimeoutError")
+                for name in names
+            ]
+            scores = {name: value for name, value, _, _, _, _ in outcomes}
+            errors = {
+                name: error
+                for name, _, error, _, _, _ in outcomes
+                if error is not None
+            }
+            error_details = {
+                name: detail
+                for name, _, _, _, _, detail in outcomes
+                if detail is not None
+            }
+            return scores, errors, [], [], error_details
+        tasks = {
+            asyncio.create_task(
+                self._score_one(
+                    semaphore, name, case, response, contexts, reference
+                )
+            ): name
             for name in names
-        ])
+        }
+        done, pending = await asyncio.wait(
+            tasks,
+            timeout=max(0.0, self._deadline_at - monotonic()),
+            return_when=asyncio.ALL_COMPLETED,
+        )
+        outcomes = []
+        for task, name in tasks.items():
+            if task in done:
+                outcomes.append(task.result())
+            else:
+                outcomes.append((
+                    name,
+                    None,
+                    "TimeoutError",
+                    None,
+                    False,
+                    "TimeoutError",
+                ))
+        if pending:
+            self.deadline_exceeded = True
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
         scores = {name: value for name, value, _, _, _, _ in outcomes}
         errors = {
             name: error
@@ -701,17 +860,20 @@ class RagasMetricRunner:
             if self.overall_deadline_at is not None
             else local_deadline
         )
+        loop = asyncio.new_event_loop()
+        executor = _DaemonThreadExecutor(max_workers=1)
+        loop.set_default_executor(executor)
+        asyncio.set_event_loop(loop)
         try:
-            scores, errors, skipped, rate_limited, error_details = asyncio.run(
-                asyncio.wait_for(
+            scores, errors, skipped, rate_limited, error_details = (
+                loop.run_until_complete(
                     self._run(
                         case,
                         response,
                         contexts,
                         reference,
                         selected_metrics,
-                    ),
-                    timeout=max(0.0, self._deadline_at - monotonic()),
+                    )
                 )
             )
         except TimeoutError:
@@ -722,6 +884,24 @@ class RagasMetricRunner:
             skipped = []
             rate_limited = []
             error_details = {}
+        finally:
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(
+                    asyncio.gather(*pending, return_exceptions=True)
+                )
+            loop.close()
+            asyncio.set_event_loop(None)
+            executor.shutdown(wait=False, cancel_futures=True)
+        if self.deadline_exceeded:
+            logger.warning(
+                "ragas_evaluation_deadline_exceeded",
+                case_id=case.case_id,
+                deadline_seconds=self.deadline_seconds,
+                selected_metrics=list(selected_metrics or self.selected_metrics),
+            )
         self.rate_limit_metrics = rate_limited
         self.error_details = error_details
         return scores, errors, skipped
@@ -771,6 +951,34 @@ def _deterministic_scores(
     return scores, skipped
 
 
+def _execute_chat_with_deadline(
+    portal: PortalService,
+    session_id: str,
+    case: EvaluationDatasetCase,
+    top_k: int,
+    deadline_at: float | None,
+) -> tuple[Any, CapturedChatExecution]:
+    """Runs generation only for the remaining evaluation time."""
+    if deadline_at is None:
+        return execute_chat(portal, session_id, case, top_k)
+    remaining = deadline_at - monotonic()
+    if remaining <= 0:
+        raise _EvaluationDeadlineExceeded
+
+    executor = _DaemonThreadExecutor(max_workers=1)
+    future = executor.submit(execute_chat, portal, session_id, case, top_k)
+    try:
+        try:
+            return future.result(timeout=remaining)
+        except TimeoutError:
+            if future.done():
+                return future.result()
+            future.cancel()
+            raise _EvaluationDeadlineExceeded from None
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
 def evaluate_case(
     portal: PortalService,
     session_id: str,
@@ -783,9 +991,54 @@ def evaluate_case(
     metric_scores = {name: None for name in selected_metrics}
     metric_errors: dict[str, str] = {}
     skipped_metrics: list[str] = []
-    try:
-        response, captured = execute_chat(portal, session_id, case, top_k)
-    except Exception as error:
+    response = None
+    captured = None
+    generation_error_type = None
+    for attempt in range(ragas_runner.generation_max_retries + 1):
+        try:
+            response, captured = _execute_chat_with_deadline(
+                portal,
+                session_id,
+                case,
+                top_k,
+                ragas_runner.overall_deadline_at,
+            )
+            break
+        except _EvaluationDeadlineExceeded:
+            ragas_runner.deadline_exceeded = True
+            generation_error_type = "TimeoutError"
+            break
+        except Exception as error:
+            generation_error_type = type(error).__name__
+            if not _is_transient_generation_error(error):
+                break
+            if attempt >= ragas_runner.generation_max_retries:
+                break
+            deadline_at = ragas_runner.overall_deadline_at
+            remaining = (
+                deadline_at - monotonic() if deadline_at is not None else None
+            )
+            if remaining is not None and remaining <= 0:
+                ragas_runner.deadline_exceeded = True
+                generation_error_type = "TimeoutError"
+                break
+            retry_after = _retry_after_seconds(error)
+            base = 1.0 * (2 ** attempt)
+            delay = (
+                retry_after
+                if retry_after is not None
+                else min(
+                    ragas_runner.max_backoff_seconds,
+                    base + random.uniform(0.0, base * 0.25),
+                )
+            )
+            if remaining is not None and delay >= remaining:
+                ragas_runner.deadline_exceeded = True
+                generation_error_type = "TimeoutError"
+                break
+            sleep(delay)
+
+    if response is None or captured is None:
         return EvaluationResult(
             case_id=case.case_id,
             user_input=case.user_input,
@@ -803,9 +1056,9 @@ def evaluate_case(
             total_latency_ms=0,
             metric_scores=metric_scores,
             metric_errors={},
-            skipped_metrics=selected_metrics,
+            skipped_metrics=list(selected_metrics),
             status="failed",
-            error_type=type(error).__name__,
+            error_type=generation_error_type,
         )
 
     cited_sources = [
@@ -878,6 +1131,14 @@ def _model_label(settings: Settings, provider: str) -> str:
     return f"{provider}:{_model_id(settings, provider)}"
 
 
+def _diagnostic_category(result: EvaluationResult) -> str:
+    if result.expected_answer_kind == "general":
+        return "general_chat"
+    if result.reference is None:
+        return "unsupported_questions"
+    return "answerable_document_questions"
+
+
 def build_summary(
     results: Sequence[EvaluationResult],
     *,
@@ -913,6 +1174,33 @@ def build_summary(
         metric_rate_limits[name] = sum(
             name in result.rate_limit_metrics for result in results
         )
+
+    diagnostic_groups: dict[str, list[EvaluationResult]] = {
+        "answerable_document_questions": [],
+        "unsupported_questions": [],
+        "general_chat": [],
+    }
+    for result in results:
+        diagnostic_groups[_diagnostic_category(result)].append(result)
+    diagnostic_metrics = {}
+    for category, category_results in diagnostic_groups.items():
+        category_means = {}
+        category_counts = {}
+        for name in selected_metrics:
+            values = [
+                result.metric_scores.get(name)
+                for result in category_results
+                if isinstance(result.metric_scores.get(name), (int, float))
+            ]
+            category_means[name] = (
+                sum(values) / len(values) if values else None
+            )
+            category_counts[name] = len(values)
+        diagnostic_metrics[category] = {
+            "case_count": len(category_results),
+            "metric_means": category_means,
+            "metric_counts": category_counts,
+        }
 
     evaluated = sum(result.status == "evaluated" for result in results)
     skipped = sum(result.status == "skipped" for result in results)
@@ -961,6 +1249,7 @@ def build_summary(
         "selected_metrics": list(selected_metrics),
         "configured_thresholds": thresholds,
         "metric_means": metric_means,
+        "diagnostic_metrics": diagnostic_metrics,
         "metric_counts": metric_counts,
         "metric_success_counts": metric_counts,
         "metric_failures": metric_failures,
@@ -1154,7 +1443,7 @@ def run_evaluation(
     resume: bool = False,
     prompt_variant: str = "current",
 ) -> dict[str, Any]:
-    """Runs the evaluation against one ephemeral synthetic handbook index."""
+    """Runs the evaluation against one ephemeral synthetic document index."""
     if not settings.ragas_enabled:
         raise EvaluationSetupError(
             "Live RAGAS evaluation is disabled. Set RAGAS_ENABLED=true."
@@ -1173,6 +1462,7 @@ def run_evaluation(
         max_backoff_seconds=settings.ragas_max_backoff_seconds,
         deadline_seconds=settings.ragas_evaluation_deadline_seconds,
     )
+    ragas_runner.generation_max_retries = settings.model_max_retries
     ragas_runner.overall_deadline_at = (
         monotonic() + settings.ragas_evaluation_deadline_seconds
     )
@@ -1225,6 +1515,7 @@ def run_evaluation(
                 settings,
                 storage_dir=root / "storage",
                 output_dir=root / "output",
+                model_max_retries=0,
             )
             prompt_patch = (
                 patch.object(
@@ -1253,10 +1544,18 @@ def run_evaluation(
                     reranker.cache_dir = settings.storage_root / "reranker_models"
                 try:
                     with patch.object(portal.index, "_client", return_value=index):
+                        documents = (
+                            enterprise_benchmark_document_bytes()
+                            if dataset.dataset_version == BENCHMARK_DATASET_VERSION
+                            else {HANDBOOK: handbook_bytes()}
+                        )
                         portal.ingest(
                             session_id,
                             EVAL_USER,
-                            [parse_bytes(HANDBOOK, handbook_bytes(), eval_settings)],
+                            [
+                                parse_bytes(filename, content, eval_settings)
+                                for filename, content in documents.items()
+                            ],
                         )
                         for case in cases:
                             if (

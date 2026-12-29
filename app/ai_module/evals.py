@@ -25,6 +25,38 @@ from app.services.document_workflows import PortalService
 
 HANDBOOK = "eval-travel-handbook.pdf"
 EVAL_USER = "offline-evaluation"
+ENTERPRISE_BENCHMARK_DOCUMENTS = {
+    "Employee Travel Policy.pdf": (
+        "Employee Travel Policy - Booking\n"
+        "Domestic flights must be booked in economy class.\n"
+        "International flights require manager approval before booking.\n"
+        "Travel advances must be requested at least 14 calendar days before departure.",
+        "Employee Travel Policy - Expenses\n"
+        "Expense claims must be submitted within 45 calendar days after the trip ends.\n"
+        "Receipts are required for claims over USD 25.\n"
+        "Travelers must complete the pre-trip security checklist before departure.",
+    ),
+    "HR Leave Policy.pdf": (
+        "HR Leave Policy - Annual Leave\n"
+        "Full-time employees receive 20 annual leave days.\n"
+        "Leave requests require 10 calendar days notice.\n"
+        "Medical leave requires a medical certificate after 3 consecutive days.",
+        "HR Leave Policy - Carryover\n"
+        "Unused annual leave can be carried forward up to 5 days.\n"
+        "Leave during blackout periods requires director approval.\n"
+        "HR must be notified of extended leave within 2 business days.",
+    ),
+    "Information Security Policy.pdf": (
+        "Information Security Policy - Access\n"
+        "MFA is mandatory for all privileged accounts.\n"
+        "Security incidents must be reported within 2 hours.\n"
+        "Passwords must be at least 14 characters.",
+        "Information Security Policy - Devices\n"
+        "Laptops must use full-disk encryption.\n"
+        "Travelers must use a VPN on public Wi-Fi.\n"
+        "Data exports require manager approval.",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -71,6 +103,17 @@ def handbook_bytes() -> bytes:
         ):
             pdf.new_page().insert_text((60, 72), text)
         return pdf.tobytes()
+
+
+def enterprise_benchmark_document_bytes() -> dict[str, bytes]:
+    """Creates three small synthetic PDFs for the versioned RAGAS benchmark."""
+    documents = {}
+    for filename, pages in ENTERPRISE_BENCHMARK_DOCUMENTS.items():
+        with fitz.open() as pdf:
+            for text in pages:
+                pdf.new_page().insert_text((60, 72), text)
+            documents[filename] = pdf.tobytes()
+    return documents
 
 
 def score_turn(turn: Turn, response: ChatResponse, searches: int) -> dict[str, bool]:

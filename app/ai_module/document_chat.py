@@ -51,6 +51,20 @@ DOCUMENT_EVIDENCE_REQUEST = re.compile(
 )
 FINANCIAL_METRIC = re.compile(r"\b(?:premium income|profit after tax|solvency ratio)\b", re.IGNORECASE)
 REPORTING_PERIOD = re.compile(r"\b(?:20\d{2}|fy\s*\d{2,4}|financial year)\b", re.IGNORECASE)
+POLICY_RULE_CUE = re.compile(
+    r"\b(?:require(?:s|d|ment|ments)?|mandatory|"
+    r"allowed|permitted|eligible|entitled|entitlement|policy|policies|"
+    r"prohibited|reimburse(?:d|ment)?|allowance|approved|eligibility)\b",
+    re.IGNORECASE,
+)
+POLICY_DOMAIN_CUE = re.compile(
+    r"\b(?:mfa|multi[- ]factor|two[- ]factor|authentication|"
+    r"account security|access control|cabin class|fare class|"
+    r"business class|economy class|airfare|annual leave|paid time off|"
+    r"vacation entitlement|employee benefits|insurance coverage|"
+    r"travel allowance|mileage reimbursement|expense claim)\b",
+    re.IGNORECASE,
+)
 
 
 def needs_document_evidence(question: str) -> bool:
@@ -58,6 +72,15 @@ def needs_document_evidence(question: str) -> bool:
     return bool(DOCUMENT_EVIDENCE_REQUEST.search(question) or (
         FINANCIAL_METRIC.search(question) and REPORTING_PERIOD.search(question)
     ))
+
+
+def should_route_to_documents(question: str, documents: list[str]) -> bool:
+    """Prefers active document evidence for policy and domain questions."""
+    if needs_document_evidence(question):
+        return True
+    return bool(documents) and bool(
+        POLICY_RULE_CUE.search(question) or POLICY_DOMAIN_CUE.search(question)
+    )
 
 
 class ChatRoute(BaseModel):
@@ -128,7 +151,7 @@ class DocumentChatService:
         """Generates a conversational answer without document search or citations."""
         if self.is_small_talk(question):
             return self.answer_directly(question)
-        if needs_document_evidence(question):
+        if should_route_to_documents(question, documents):
             return None
 
         recent = "\n".join(
@@ -162,7 +185,7 @@ class DocumentChatService:
                     yield {"type": "delta", "text": chunk}
             yield {"type": "route", "answer": answer}
             return
-        if needs_document_evidence(question):
+        if should_route_to_documents(question, documents):
             yield {"type": "route", "answer": None}
             return
 
@@ -218,7 +241,7 @@ class DocumentChatService:
                     yield {"type": "delta", "text": chunk}
             yield {"type": "route", "answer": answer}
             return
-        if needs_document_evidence(question):
+        if should_route_to_documents(question, documents):
             yield {"type": "route", "answer": None}
             return
         if not allow_document_route:

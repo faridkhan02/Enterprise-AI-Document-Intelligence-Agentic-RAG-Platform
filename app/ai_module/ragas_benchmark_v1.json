@@ -1,0 +1,194 @@
+{
+  "dataset_version": "edis-enterprise-benchmark-v1",
+  "cases": [
+    {
+      "case_id": "travel_domestic_class",
+      "user_input": "Which cabin class is required for domestic flights?",
+      "expected_answer_kind": "document",
+      "case_category": "factual",
+      "reference": "Domestic flights must be booked in economy class.",
+      "expected_document": "Employee Travel Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["Employee Travel Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "travel_international_approval",
+      "user_input": "What approval is required before booking international flights?",
+      "expected_answer_kind": "document",
+      "case_category": "factual",
+      "reference": "International flights require manager approval before booking.",
+      "expected_document": "Employee Travel Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["Employee Travel Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "travel_expense_deadline",
+      "user_input": "When must expense claims be submitted after a trip?",
+      "expected_answer_kind": "document",
+      "case_category": "factual",
+      "reference": "Expense claims must be submitted within 45 calendar days after the trip ends.",
+      "expected_document": "Employee Travel Policy.pdf",
+      "expected_page": 2,
+      "expected_evidence_ids": ["Employee Travel Policy.pdf#page=2"]
+    },
+    {
+      "case_id": "travel_receipt_threshold",
+      "user_input": "When are receipts required for travel expense claims?",
+      "expected_answer_kind": "document",
+      "case_category": "factual",
+      "reference": "Receipts are required for claims over USD 25.",
+      "expected_document": "Employee Travel Policy.pdf",
+      "expected_page": 2,
+      "expected_evidence_ids": ["Employee Travel Policy.pdf#page=2"]
+    },
+    {
+      "case_id": "leave_annual_days",
+      "user_input": "How many annual leave days do full-time employees receive?",
+      "expected_answer_kind": "document",
+      "case_category": "factual",
+      "reference": "Full-time employees receive 20 annual leave days.",
+      "expected_document": "HR Leave Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["HR Leave Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "leave_notice_period",
+      "user_input": "How much notice is required for leave requests?",
+      "expected_answer_kind": "document",
+      "case_category": "factual",
+      "reference": "Leave requests require 10 calendar days notice.",
+      "expected_document": "HR Leave Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["HR Leave Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "leave_carryover_limit",
+      "user_input": "What is the maximum annual leave carryover?",
+      "expected_answer_kind": "document",
+      "case_category": "factual",
+      "reference": "Unused annual leave can be carried forward up to 5 days.",
+      "expected_document": "HR Leave Policy.pdf",
+      "expected_page": 2,
+      "expected_evidence_ids": ["HR Leave Policy.pdf#page=2"]
+    },
+    {
+      "case_id": "security_mfa_requirement",
+      "user_input": "Which accounts require MFA?",
+      "expected_answer_kind": "document",
+      "case_category": "factual",
+      "reference": "MFA is mandatory for all privileged accounts.",
+      "expected_document": "Information Security Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["Information Security Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "travel_class_paraphrase",
+      "user_input": "For flights within the country, which seat class should employees select?",
+      "expected_answer_kind": "document",
+      "case_category": "paraphrased",
+      "reference": "Domestic flights must be booked in economy class.",
+      "expected_document": "Employee Travel Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["Employee Travel Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "travel_advance_paraphrase",
+      "user_input": "How early should a travel advance be requested before departure?",
+      "expected_answer_kind": "document",
+      "case_category": "paraphrased",
+      "reference": "Travel advances must be requested at least 14 calendar days before departure.",
+      "expected_document": "Employee Travel Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["Employee Travel Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "leave_entitlement_paraphrase",
+      "user_input": "What is the yearly vacation entitlement for permanent staff?",
+      "expected_answer_kind": "document",
+      "case_category": "paraphrased",
+      "reference": "Full-time employees receive 20 annual leave days.",
+      "expected_document": "HR Leave Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["HR Leave Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "security_mfa_paraphrase",
+      "user_input": "For which high-privilege logins is multi-factor authentication compulsory?",
+      "expected_answer_kind": "document",
+      "case_category": "paraphrased",
+      "reference": "MFA is mandatory for all privileged accounts.",
+      "expected_document": "Information Security Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": ["Information Security Policy.pdf#page=1"]
+    },
+    {
+      "case_id": "travel_leave_approval",
+      "user_input": "What approval is needed for international travel, and how many annual leave days do full-time employees receive?",
+      "expected_answer_kind": "document",
+      "case_category": "multi_document",
+      "reference": "International flights require manager approval before booking. Full-time employees receive 20 annual leave days.",
+      "expected_document": "Employee Travel Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": [
+        "Employee Travel Policy.pdf#page=1",
+        "HR Leave Policy.pdf#page=1"
+      ]
+    },
+    {
+      "case_id": "travel_security_booking",
+      "user_input": "What booking class applies to domestic travel, and how must laptops be protected?",
+      "expected_answer_kind": "document",
+      "case_category": "multi_document",
+      "reference": "Domestic flights must be booked in economy class. Laptops must use full-disk encryption.",
+      "expected_document": "Employee Travel Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": [
+        "Employee Travel Policy.pdf#page=1",
+        "Information Security Policy.pdf#page=2"
+      ]
+    },
+    {
+      "case_id": "leave_security_reporting",
+      "user_input": "How much notice is needed for leave requests, and how quickly must security incidents be reported?",
+      "expected_answer_kind": "document",
+      "case_category": "multi_document",
+      "reference": "Leave requests require 10 calendar days notice. Security incidents must be reported within 2 hours.",
+      "expected_document": "HR Leave Policy.pdf",
+      "expected_page": 1,
+      "expected_evidence_ids": [
+        "HR Leave Policy.pdf#page=1",
+        "Information Security Policy.pdf#page=1"
+      ]
+    },
+    {
+      "case_id": "missing_mileage_reimbursement",
+      "user_input": "What mileage reimbursement rate does the travel policy specify?",
+      "expected_answer_kind": "document",
+      "case_category": "missing_evidence"
+    },
+    {
+      "case_id": "missing_sick_pay",
+      "user_input": "How much sick pay is provided for medical leave?",
+      "expected_answer_kind": "document",
+      "case_category": "missing_evidence"
+    },
+    {
+      "case_id": "missing_data_retention",
+      "user_input": "What is the required data retention period for security records?",
+      "expected_answer_kind": "document",
+      "case_category": "missing_evidence"
+    },
+    {
+      "case_id": "general_greeting",
+      "user_input": "Hello, how are you?",
+      "expected_answer_kind": "general",
+      "case_category": "general"
+    },
+    {
+      "case_id": "general_greeting_typo",
+      "user_input": "hgello bro",
+      "expected_answer_kind": "general",
+      "case_category": "general"
+    }
+  ]
+}

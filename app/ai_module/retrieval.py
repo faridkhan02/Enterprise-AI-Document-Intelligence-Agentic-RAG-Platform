@@ -26,7 +26,11 @@ from app.ai_module.document_ingestion import (
     chunk_pages,
     parse_bytes,
 )
-from app.ai_module.lexical_index import LexicalIndex, reciprocal_rank_fusion
+from app.ai_module.lexical_index import (
+    LexicalIndex,
+    expand_query_text,
+    reciprocal_rank_fusion,
+)
 from app.ai_module.reranking import create_reranker
 from app.services.session_storage import IndexedDocument, SessionManifest, SessionStorage
 
@@ -474,7 +478,11 @@ class IndexService:
         lexical_index = self._sync_lexical(manifest)
         lexical = lexical_index.search(question, self.settings.retrieval_lexical_candidates)
         candidates = reciprocal_rank_fusion(dense, lexical)
-        ranked, rerank_status = self._rerank(question, candidates, status_callback)
+        ranked, rerank_status = self._rerank(
+            expand_query_text(question),
+            candidates,
+            status_callback,
+        )
         hits = [{**hit, "score": round(hit["score"], 6)} for hit in ranked[:k]]
         logger.info(
             "hybrid_retrieval_completed", message="Combined semantic and keyword matches and selected context for the answer.",
@@ -525,7 +533,9 @@ class IndexService:
                 self._collection_name(sid), embedding_function=None
             )
             result = collection.query(
-                query_embeddings=[embedder.embed_query(question)],
+                query_embeddings=[
+                    embedder.embed_query(expand_query_text(question))
+                ],
                 n_results=self.settings.retrieval_dense_candidates,
                 where={"sha256": {"$in": hashes}},
                 include=["documents", "metadatas", "distances"],
