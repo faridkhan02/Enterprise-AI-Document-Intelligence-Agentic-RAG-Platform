@@ -307,6 +307,157 @@ def test_hybrid_retrieval_fuses_independent_rankings_before_reranking(index):
     assert query.call_args.kwargs["n_results"] == 20
 
 
+@pytest.mark.parametrize(
+    ("document_text", "question"),
+    [
+        (
+            "MFA is mandatory for privileged accounts.",
+            "How is two-factor login enforced for system admins?",
+        ),
+        (
+            "A single sign-on profile is required for internal tools.",
+            "Does SSO apply here?",
+        ),
+        (
+            "The explanation of benefits summarizes covered services.",
+            "What does EOB explain?",
+        ),
+        (
+            "Customer due diligence is required before onboarding.",
+            "What does KYC verify for a new client?",
+        ),
+    ],
+)
+def test_keyword_retrieval_matches_expanded_terms(
+    index, document_text, question
+):
+    portal, _, sid, _ = index
+    document = ParsedDocument(
+        "reference.txt",
+        document_text.encode(),
+        [Page(1, document_text)],
+    )
+    portal.ingest(sid, "owner", [document])
+
+    with patch.object(portal.index, "_search_chroma", return_value=[]):
+        hits = portal.index.search(sid, "owner", question, k=1)
+
+    assert [hit["text"] for hit in hits] == [document_text]
+
+
+def test_dense_query_expansion_uses_one_embedding_call(index):
+    portal, _, sid, _ = index
+    document_text = "The explanation of benefits summarizes covered services."
+    parsed = ParsedDocument(
+        "benefits.txt",
+        document_text.encode(),
+        [Page(1, document_text)],
+    )
+    portal.ingest(
+        sid,
+        "owner",
+        [parsed],
+    )
+
+    class RecordingEmbedder:
+        def __init__(self):
+            self.queries = []
+
+        def embed_query(self, text):
+            self.queries.append(text)
+            return [1.0, 1.0]
+
+    embedder = RecordingEmbedder()
+    portal.index.embedder = embedder
+    question = "What does EOB explain?"
+
+    portal.index.search(sid, "owner", question, k=1)
+
+    assert len(embedder.queries) == 1
+    assert embedder.queries[0].startswith(question)
+    assert "explanation of benefits" in embedder.queries[0].casefold()
+
+
+def test_reranker_receives_expanded_terms_without_an_extra_rerank(index):
+    portal, _, sid, _ = index
+    document_text = "The explanation of benefits summarizes covered services."
+    parsed = ParsedDocument(
+        "benefits.txt",
+        document_text.encode(),
+        [Page(1, document_text)],
+    )
+    portal.ingest(sid, "owner", [parsed])
+
+    class RecordingReranker:
+        def __init__(self):
+            self.calls = []
+
+        def score(self, question, passages):
+            self.calls.append((question, passages))
+            return [0.9] * len(passages)
+
+    reranker = RecordingReranker()
+    portal.index.reranker = reranker
+    with patch.object(portal.index, "_search_chroma", return_value=[]):
+        hits = portal.index.search(sid, "owner", "What does EOB explain?", k=1)
+
+    assert len(reranker.calls) == 1
+    assert "explanation of benefits" in reranker.calls[0][0].casefold()
+    assert hits[0]["text"] == document_text
+
+
+def test_keyword_expansion_does_not_match_unrelated_context(index):
+    portal, _, sid, _ = index
+    document_text = "Benefits training is scheduled next month."
+    parsed = ParsedDocument(
+        "calendar.txt",
+        document_text.encode(),
+        [Page(1, document_text)],
+    )
+    portal.ingest(
+        sid,
+        "owner",
+        [parsed],
+    )
+
+    with patch.object(portal.index, "_search_chroma", return_value=[]):
+        hits = portal.index.search(sid, "owner", "What does EOB explain?", k=1)
+
+    assert hits == []
+
+
+def test_dense_retrieval_keeps_the_minimum_similarity_filter(index):
+    portal, store, sid, _ = index
+    document = ParsedDocument(
+        "security.txt",
+        b"Encrypted devices",
+        [Page(1, "Encrypted devices.")],
+    )
+    portal.ingest(sid, "owner", [document])
+    digest = sha256(document.content).hexdigest()
+    result = {
+        "ids": [[f"{digest}:1:0"]],
+        "documents": [["Encrypted devices."]],
+        "metadatas": [[{
+            "document": document.filename,
+            "page": 1,
+            "sha256": digest,
+        }]],
+        "distances": [[0.8]],
+    }
+
+    with patch.object(Collection, "query", return_value=result):
+        hits = portal.index._search_chroma(
+            sid,
+            store.owned(sid, "owner"),
+            "unrelated query",
+            portal.index.embedder,
+        )
+
+    assert portal.settings.retrieval_min_similarity == 0.35
+    assert hits == []
+
+
 @pytest.mark.parametrize("remove_parsed", [False, True])
 def test_keyword_index_backfills_existing_sessions(index, remove_parsed):
     portal, store, sid, _ = index

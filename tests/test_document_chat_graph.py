@@ -24,6 +24,20 @@ def session(tmp_path):
     return portal, session_id
 
 
+def activate_documents(portal, session_id, *names):
+    manifest = portal.warehouse.owned(session_id, "owner")
+    manifest["documents"] = [
+        {
+            "name": name,
+            "sha256": str(index + 1) * 64,
+            "pages": 1,
+            "chunks": 1,
+        }
+        for index, name in enumerate(names)
+    ]
+    portal.warehouse.save_manifest(manifest)
+
+
 def test_document_chat_retries_empty_rewrite_and_saves_sources(session):
     portal, session_id = session
     manifest = portal.warehouse.owned(session_id, "owner")
@@ -273,6 +287,249 @@ def test_document_questions_request_knowledge_base_context_instead_of_general_an
     assert selected_stream == [{"type": "done", "response": selected}]
     assert general_stream == [{"type": "done", "response": general}]
     assert all(reply["answer_kind"] == "document" and reply["sources"] == [] for reply in (selected, general))
+
+
+@pytest.mark.parametrize(
+    ("question", "document"),
+    [
+        (
+            "Which cabin class is required for domestic flights?",
+            "Employee Travel Policy.pdf",
+        ),
+        (
+            "Which accounts require MFA?",
+            "Information Security Policy.pdf",
+        ),
+        (
+            "May employees choose business class on a domestic journey?",
+            "Employee Travel Policy.pdf",
+        ),
+        (
+            "Do administrator sign-ins need multi-factor authentication?",
+            "Information Security Policy.pdf",
+        ),
+        (
+            "Are temporary staff entitled to paid time off?",
+            "HR Leave Policy.pdf",
+        ),
+    ],
+)
+def test_policy_questions_prefer_active_document_evidence(
+    session, question, document
+):
+    portal, session_id = session
+    activate_documents(portal, session_id, document)
+    hits = [{
+        "document": document,
+        "page": 2,
+        "score": 0.9,
+        "text": "The policy excerpt supports the requested rule.",
+    }]
+    portal.document_chat.models._model = RunnableLambda(
+        lambda _: pytest.fail("unexpected route model call")
+    )
+
+    with (
+        patch.object(
+            portal.index,
+            "search_locked",
+            return_value=hits,
+        ) as search,
+        patch.object(
+            portal.document_chat,
+            "answer",
+            return_value=(
+                "The policy excerpt supports the requested rule.",
+                hits,
+            ),
+        ) as answer,
+    ):
+        response = portal.chat(
+            session_id,
+            "owner",
+            AskRequest(question=question),
+        )
+
+    search.assert_called_once_with(
+        session_id,
+        "owner",
+        question,
+        k=4,
+    )
+    answer.assert_called_once()
+    assert response.answer_kind == "document"
+    assert response.sources[0].document == document
+    assert response.sources[0].page == 2
+
+
+def test_policy_questions_with_no_relevant_evidence_keep_the_abstention(
+    session,
+):
+    portal, session_id = session
+    activate_documents(
+        portal,
+        session_id,
+        "Information Security Policy.pdf",
+    )
+    portal.document_chat.models._model = RunnableLambda(
+        lambda _: pytest.fail("unexpected model call without evidence")
+    )
+
+    with patch.object(
+        portal.index,
+        "search_locked",
+        return_value=[],
+    ) as search:
+        response = portal.chat(
+            session_id,
+            "owner",
+            AskRequest(
+                question="Does the policy allow biometric keys for visitors?"
+            ),
+        )
+
+    search.assert_called_once()
+    assert response.answer == (
+        "I don't have enough context from the selected knowledge base "
+        "to answer. Please check that you've selected the correct "
+        "knowledge base and try again."
+    )
+    assert response.answer_kind == "document"
+    assert response.sources == []
+
+
+def test_ambiguous_policy_route_uses_prompt_and_abstains(
+    session,
+):
+    portal, session_id = session
+    activate_documents(
+        portal,
+        session_id,
+        "Information Security Policy.pdf",
+    )
+
+    def route(prompt):
+        system = prompt.to_messages()[0].content
+        assert (
+            "prefer the document route for factual questions" in system
+        )
+        assert "security or account access" in system
+        return '{"intent":"document","answer":null}'
+
+    portal.document_chat.models._model = RunnableLambda(route)
+    with patch.object(
+        portal.index,
+        "search_locked",
+        return_value=[],
+    ) as search:
+        response = portal.chat(
+            session_id,
+            "owner",
+            AskRequest(
+                question="Which safeguards apply to employee sign-ins?"
+            ),
+        )
+
+    search.assert_called_once()
+    assert response.answer_kind == "document"
+    assert response.sources == []
+    assert response.answer.startswith(
+        "I don't have enough context from the selected knowledge base"
+    )
+
+
+def test_policy_routing_preserves_general_chat_with_active_documents(
+    session,
+):
+    portal, session_id = session
+    activate_documents(portal, session_id, "Employee Travel Policy.pdf")
+    portal.document_chat.models._model = RunnableLambda(
+        lambda prompt: (
+            '{"intent":"general","answer":"That is general knowledge."}'
+            if "Decide whether" in prompt.to_messages()[0].content
+            else "Hello!"
+        )
+    )
+
+    with (
+        patch.object(portal.index, "search_locked") as search,
+        patch.object(
+            portal.document_chat,
+            "answer_directly",
+            return_value="Hello!",
+        ) as direct,
+    ):
+        greeting = portal.chat(
+            session_id,
+            "owner",
+            AskRequest(question="Hello", conversation_id="a" * 32),
+        )
+        general = portal.chat(
+            session_id,
+            "owner",
+            AskRequest(
+                question="Should I learn another language?",
+                conversation_id="b" * 32,
+            ),
+        )
+
+    search.assert_not_called()
+    direct.assert_called_once_with("Hello")
+    assert greeting.answer_kind == "general"
+    assert general.answer == "That is general knowledge."
+    assert general.answer_kind == "general"
+
+
+@pytest.mark.parametrize("streaming", ["sync", "async"])
+def test_policy_routing_preserves_streaming_citations(
+    session, streaming
+):
+    portal, session_id = session
+    activate_documents(portal, session_id, "Employee Travel Policy.pdf")
+    question = (
+        "Are employees allowed business class on domestic travel?"
+    )
+    hits = [{
+        "document": "Employee Travel Policy.pdf",
+        "page": 3,
+        "score": 0.9,
+        "text": (
+            "Employees may book business class only for approved exceptions."
+        ),
+        "sha256": "f" * 64,
+    }]
+
+    def model_response(prompt):
+        assert (
+            "Decide whether" not in prompt.to_messages()[0].content
+        )
+        return '{"answer":"Only with approval.","source_ids":[1]}'
+
+    portal.document_chat.models._model = RunnableLambda(model_response)
+    with patch.object(portal.index, "search", return_value=hits):
+        if streaming == "sync":
+            events = list(portal.chat_stream(
+                session_id,
+                "owner",
+                AskRequest(question=question),
+            ))
+        else:
+            async def collect():
+                return [event async for event in portal.chat_astream(
+                    session_id,
+                    "owner",
+                    AskRequest(question=question),
+                )]
+
+            events = asyncio.run(collect())
+
+    response = events[-1]["response"]
+    assert response["answer"] == "Only with approval."
+    assert response["answer_kind"] == "document"
+    assert response["sources"][0]["document"] == (
+        "Employee Travel Policy.pdf"
+    )
+    assert response["sources"][0]["page"] == 3
 
 
 def test_combined_greeting_calls_model_without_document_search(session):

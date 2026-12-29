@@ -58,7 +58,6 @@ dist/
 # Unnecessary project folders
 data_downloading_script/
 handwritten_notes/
-edis_probelem_statement_and_diagram/
 
 # Operating system files
 .DS_Store

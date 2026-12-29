@@ -61,6 +61,34 @@ def test_docs_sanitizes_readme_html(client, tmp_path, monkeypatch):
     assert 'href="javascript:' not in response.text
 
 
+def test_docs_supports_local_architecture_images_and_mermaid_safely(client, tmp_path, monkeypatch):
+    main = importlib.import_module("app.main")
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "# Architecture\n\n"
+        "![System architecture](edis_probelem_statement_and_diagram/edis_feature_flow.png)\n\n"
+        "![Remote image](https://example.com/image.png)\n\n"
+        "```mermaid\nflowchart TD\n  A --> B\n```\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(main, "PROJECT_README", readme)
+
+    response = client.get("/docs")
+
+    assert response.status_code == 200
+    assert (
+        '<img alt="System architecture" '
+        'src="edis_probelem_statement_and_diagram/edis_feature_flow.png">'
+    ) in response.text
+    assert "https://example.com/image.png" not in response.text
+    assert '<code class="language-mermaid">' in response.text
+    assert "flowchart TD" in response.text
+    assert 'securityLevel: "strict"' in response.text
+    image = client.get("/edis_probelem_statement_and_diagram/edis_feature_flow.png")
+    assert image.status_code == 200
+    assert image.headers["content-type"].startswith("image/png")
+
+
 def test_workspace_streaming_frontend_has_safe_markdown_and_stop(client):
     app_js = client.get("/static/app.js").text
     workspace_html = (

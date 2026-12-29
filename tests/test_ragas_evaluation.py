@@ -1,6 +1,10 @@
 import asyncio
 import json
+import subprocess
 import sys
+import time
+import threading
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +15,8 @@ from app.ai_module import ragas_evaluation
 from app.ai_module.prompt_manager import PromptManager
 from app.ai_module.ragas_evaluation import (
     RAGAS_METRIC_NAMES,
+    BENCHMARK_DATASET_VERSION,
+    EvaluationDataset,
     EvaluationDatasetCase,
     EvaluationResult,
     RagasFastEmbedAdapter,
@@ -19,6 +25,7 @@ from app.ai_module.ragas_evaluation import (
     _deterministic_scores,
     build_summary,
     build_ragas_metrics,
+    benchmark_dataset,
     builtin_dataset,
     evaluation_fingerprint,
     evaluate_case,
@@ -58,12 +65,84 @@ def test_builtin_dataset_reuses_synthetic_handbook_facts():
     )
 
 
-def test_evaluation_candidate_prompt_does_not_change_production_prompt():
+def test_enterprise_benchmark_distribution_and_evidence():
+    dataset = benchmark_dataset()
+    assert dataset.dataset_version == BENCHMARK_DATASET_VERSION
+    assert len(dataset.cases) == 20
+    assert Counter(case.case_category for case in dataset.cases) == {
+        "factual": 8,
+        "paraphrased": 4,
+        "multi_document": 3,
+        "missing_evidence": 3,
+        "general": 2,
+    }
+    assert len({case.case_id for case in dataset.cases}) == 20
+
+    documents = {
+        filename: ragas_evaluation.parse_bytes(
+            filename,
+            content,
+            Settings(storage_dir=Path("storage")),
+        )
+        for filename, content in ragas_evaluation.enterprise_benchmark_document_bytes().items()
+    }
+    pages = {
+        f"{filename}#page={page.number}": page.text
+        for filename, document in documents.items()
+        for page in document.pages
+    }
+    for case in dataset.cases:
+        if case.reference is None:
+            continue
+        assert case.expected_document is not None
+        assert case.expected_page is not None
+        primary = f"{case.expected_document}#page={case.expected_page}"
+        assert primary in case.expected_evidence_ids
+        assert all(evidence_id in pages for evidence_id in case.expected_evidence_ids)
+        source_text = "\n".join(pages[evidence_id] for evidence_id in case.expected_evidence_ids)
+        for sentence in case.reference.rstrip(".").split(". "):
+            assert sentence in source_text
+
+    multi_document_cases = [
+        case for case in dataset.cases
+        if case.case_category == "multi_document"
+    ]
+    assert len(multi_document_cases) == 3
+    assert all(
+        len({evidence_id.split("#")[0] for evidence_id in case.expected_evidence_ids}) > 1
+        for case in multi_document_cases
+    )
+
+
+def test_dataset_rejects_duplicate_case_ids():
+    with pytest.raises(ValueError, match="case_id values must be unique"):
+        EvaluationDataset(
+            dataset_version="test",
+            cases=[
+                EvaluationDatasetCase(
+                    case_id="duplicate",
+                    user_input="One",
+                    expected_answer_kind="general",
+                ),
+                EvaluationDatasetCase(
+                    case_id="duplicate",
+                    user_input="Two",
+                    expected_answer_kind="general",
+                ),
+            ],
+        )
+
+
+def test_document_answer_prompts_require_complete_grounded_sentences():
     production = PromptManager.document_chat().messages[0].prompt.template
     candidate = PromptManager.document_chat_evaluation_candidate().messages[0].prompt.template
 
-    assert "complete, natural sentences" in candidate
-    assert "complete, natural sentences" not in production
+    for template in (production, candidate):
+        assert "complete, informative sentences" in template
+        assert "Use only evidence from the document excerpts" in template
+        assert "If the excerpts do not support an answer" in template
+    assert "bare numbers, single words, or fragments" in production
+    assert "bare numbers, single words, or fragments" in candidate
     assert "If the excerpts do not support an answer" in candidate
 
 
@@ -195,7 +274,13 @@ def test_ragas_metric_runner_skips_missing_reference_and_preserves_failures():
     assert errors == {}
 
 
-def test_ragas_metric_runner_reports_provider_timeout_without_zero():
+def test_ragas_metric_runner_reports_provider_timeout_without_zero(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        ragas_evaluation.logger,
+        "warning",
+        lambda event, **kwargs: warnings.append((event, kwargs)),
+    )
     runner = RagasMetricRunner(
         {"faithfulness": FailingMetric()},
         ("faithfulness",),
@@ -212,6 +297,14 @@ def test_ragas_metric_runner_reports_provider_timeout_without_zero():
     assert scores["faithfulness"] is None
     assert errors["faithfulness"] == "TimeoutError"
     assert skipped == []
+    assert warnings == [(
+        "ragas_provider_timeout",
+        {
+            "case_id": grounded_case().case_id,
+            "metric_name": "faithfulness",
+            "provider_exception": "TimeoutError",
+        },
+    )]
 
 
 def test_ragas_metric_runner_reports_invalid_model_score_without_zero():
@@ -409,6 +502,152 @@ def test_overall_evaluation_deadline_returns_timeout():
     assert scores["answer_relevancy"] is None
     assert errors["answer_relevancy"] == "TimeoutError"
     assert skipped == []
+
+
+def test_deadline_detaches_blocking_provider_thread_and_preserves_completed_metrics(
+    monkeypatch,
+):
+    warnings = []
+    monkeypatch.setattr(
+        ragas_evaluation.logger,
+        "warning",
+        lambda event, **kwargs: warnings.append((event, kwargs)),
+    )
+    completed = threading.Event()
+
+    def blocking_provider_call():
+        time.sleep(0.2)
+        completed.set()
+
+    class BlockingMetric:
+        async def ascore(self, **_kwargs):
+            await asyncio.to_thread(blocking_provider_call)
+            return SimpleNamespace(value=0.9)
+
+    runner = RagasMetricRunner(
+        {
+            "answer_relevancy": FakeMetric(0.8),
+            "faithfulness": BlockingMetric(),
+        },
+        ("answer_relevancy", "faithfulness"),
+        1,
+        deadline_seconds=0.05,
+    )
+    started = time.monotonic()
+
+    scores, errors, skipped = runner.score(
+        grounded_case(),
+        "answer",
+        ["context"],
+        grounded_case().reference,
+    )
+
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.15
+    assert scores["answer_relevancy"] == 0.8
+    assert scores["faithfulness"] is None
+    assert errors["faithfulness"] == "TimeoutError"
+    assert skipped == []
+    assert runner.deadline_exceeded is True
+    assert completed.wait(1)
+    assert warnings == [(
+        "ragas_evaluation_deadline_exceeded",
+        {
+            "case_id": grounded_case().case_id,
+            "deadline_seconds": 0.05,
+            "selected_metrics": ["answer_relevancy", "faithfulness"],
+        },
+    )]
+
+
+def test_subprocess_exits_promptly_without_joining_blocked_provider_thread(tmp_path):
+    checkpoint = tmp_path / "checkpoint.json"
+    ready = tmp_path / "ready"
+    script = """
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from app.ai_module.ragas_evaluation import (
+    EvaluationDatasetCase,
+    RagasMetricRunner,
+)
+
+checkpoint = Path(sys.argv[1])
+ready = Path(sys.argv[2])
+
+def blocked_provider():
+    time.sleep(5)
+    checkpoint.write_text(
+        json.dumps({"expired_result": True}),
+        encoding="utf-8",
+    )
+
+class BlockingMetric:
+    async def ascore(self, **_kwargs):
+        await asyncio.to_thread(blocked_provider)
+        return SimpleNamespace(value=0.9)
+
+case = EvaluationDatasetCase(
+    case_id="subprocess_deadline",
+    user_input="Question",
+    expected_answer_kind="document",
+    reference="Reference",
+)
+runner = RagasMetricRunner(
+    {"faithfulness": BlockingMetric()},
+    ("faithfulness",),
+    1,
+    deadline_seconds=0.05,
+)
+ready.write_text("ready", encoding="utf-8")
+scores, errors, skipped = runner.score(
+    case,
+    "Answer",
+    ["Context"],
+    case.reference,
+)
+checkpoint.write_text(
+    json.dumps({
+        "scores": scores,
+        "errors": errors,
+        "skipped": skipped,
+    }),
+    encoding="utf-8",
+)
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(checkpoint), str(ready)],
+        cwd=Path(__file__).resolve().parents[1],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    ready_deadline = time.monotonic() + 30
+    while not ready.exists() and process.poll() is None:
+        if time.monotonic() >= ready_deadline:
+            process.kill()
+            process.wait()
+            pytest.fail("subprocess did not reach the deadline test")
+        time.sleep(0.05)
+    assert ready.exists()
+    started = time.monotonic()
+    try:
+        assert process.wait(timeout=3) == 0
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        pytest.fail("subprocess joined the blocked provider thread")
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 2.5
+    assert json.loads(checkpoint.read_text(encoding="utf-8")) == {
+        "scores": {"faithfulness": None},
+        "errors": {"faithfulness": "TimeoutError"},
+        "skipped": [],
+    }
 
 
 def test_overall_deadline_stops_retry_wait_before_sleep(monkeypatch):
@@ -638,6 +877,216 @@ def test_evaluate_case_calculates_deterministic_metrics(monkeypatch):
     assert result.metric_scores["unsupported_handling_accuracy"] == 1.0
 
 
+def test_evaluate_case_retries_transient_generation_until_success(monkeypatch):
+    class OpenAITimeoutError(Exception):
+        pass
+
+    calls = []
+    sleeps = []
+    response = SimpleNamespace(
+        answer="The deadline is 45 days.",
+        answer_kind="document",
+        sources=[],
+    )
+    captured = CapturedChatExecution([], [])
+
+    def execute(*_args):
+        calls.append(None)
+        if len(calls) == 1:
+            raise OpenAITimeoutError("temporary timeout")
+        return response, captured
+
+    monkeypatch.setattr(ragas_evaluation, "execute_chat", execute)
+    monkeypatch.setattr(ragas_evaluation, "sleep", sleeps.append)
+    monkeypatch.setattr(ragas_evaluation.random, "uniform", lambda *_args: 0)
+    runner = RagasMetricRunner(
+        {},
+        ("routing_accuracy",),
+        1,
+    )
+    runner.generation_max_retries = 1
+
+    result = evaluate_case(
+        FakePortal(), "sid", grounded_case(), 5, ("routing_accuracy",), runner
+    )
+
+    assert len(calls) == 2
+    assert sleeps == [1.0]
+    assert result.response == "The deadline is 45 days."
+    assert result.metric_scores["routing_accuracy"] == 1.0
+    assert result.status == "evaluated"
+
+
+def test_evaluate_case_reports_transient_generation_retry_exhaustion(
+    monkeypatch,
+):
+    class OpenAITimeoutError(Exception):
+        pass
+
+    calls = []
+    sleeps = []
+
+    def execute(*_args):
+        calls.append(None)
+        raise OpenAITimeoutError("temporary timeout")
+
+    monkeypatch.setattr(ragas_evaluation, "execute_chat", execute)
+    monkeypatch.setattr(ragas_evaluation, "sleep", sleeps.append)
+    monkeypatch.setattr(ragas_evaluation.random, "uniform", lambda *_args: 0)
+    runner = RagasMetricRunner(
+        {},
+        ("routing_accuracy",),
+        1,
+    )
+    runner.generation_max_retries = 2
+
+    result = evaluate_case(
+        FakePortal(), "sid", grounded_case(), 5, ("routing_accuracy",), runner
+    )
+
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]
+    assert result.response == ""
+    assert result.metric_scores["routing_accuracy"] is None
+    assert result.error_type == "OpenAITimeoutError"
+    assert result.status == "failed"
+
+
+def test_evaluate_case_enforces_overall_deadline_during_generation(
+    monkeypatch,
+):
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def execute(*_args):
+        calls.append(None)
+        started.set()
+        release.wait()
+        return SimpleNamespace(
+            answer="late answer",
+            answer_kind="document",
+            sources=[],
+        ), CapturedChatExecution([], [])
+
+    monkeypatch.setattr(ragas_evaluation, "execute_chat", execute)
+    runner = RagasMetricRunner(
+        {},
+        ("routing_accuracy",),
+        1,
+    )
+    runner.generation_max_retries = 2
+    runner.overall_deadline_at = time.monotonic() + 0.05
+
+    began = time.monotonic()
+    try:
+        result = evaluate_case(
+            FakePortal(),
+            "sid",
+            grounded_case(),
+            5,
+            ("routing_accuracy",),
+            runner,
+        )
+    finally:
+        release.set()
+
+    assert started.is_set()
+    assert len(calls) == 1
+    assert time.monotonic() - began < 0.5
+    assert runner.deadline_exceeded is True
+    assert result.response == ""
+    assert result.error_type == "TimeoutError"
+    assert result.status == "failed"
+
+
+def test_resume_retries_empty_generation_failure(monkeypatch, tmp_path):
+    _configure_evaluation_fakes(monkeypatch)
+    FakeEvaluationPortal.instances.clear()
+    calls = []
+    retry_limits = []
+
+    def fake_evaluate(_portal, _session, case, *_args):
+        calls.append(case.case_id)
+        retry_limits.append(_args[-1].generation_max_retries)
+        return _evaluated_result(case.case_id)
+
+    monkeypatch.setattr(ragas_evaluation, "evaluate_case", fake_evaluate)
+    settings = Settings(
+        storage_dir=tmp_path / "production-storage",
+        groq_api_key="test",
+        ragas_enabled=True,
+    )
+    checkpoint = tmp_path / "reports" / ".ragas_checkpoint.json"
+    dataset = benchmark_dataset()
+    selected_cases = dataset.cases[:10]
+    original_results = {}
+    checkpoint_results = []
+    for index, case in enumerate(selected_cases):
+        result = _evaluated_result(case.case_id).model_copy(
+            update={
+                "user_input": case.user_input,
+                "response": "Answer",
+                "metric_scores": {
+                    "routing_accuracy": round(0.1 + index / 100, 2),
+                },
+            }
+        )
+        if case.case_id == "security_mfa_requirement":
+            result = result.model_copy(
+                update={
+                    "response": "",
+                    "retrieved_contexts": [],
+                    "metric_scores": {"routing_accuracy": None},
+                    "metric_errors": {},
+                    "status": "failed",
+                    "error_type": "OpenAITimeoutError",
+                }
+            )
+        else:
+            original_results[case.case_id] = (
+                result.response,
+                result.metric_scores.copy(),
+            )
+        checkpoint_results.append(result.model_dump())
+    write_checkpoint(
+        {
+            "evaluation_fingerprint": evaluation_fingerprint(
+                settings,
+                dataset,
+                5,
+                ("routing_accuracy",),
+            ),
+            "evaluation_results": checkpoint_results,
+        },
+        checkpoint,
+    )
+
+    report = run_evaluation(
+        settings,
+        dataset=dataset,
+        top_k=5,
+        selected_metrics=("routing_accuracy",),
+        limit=10,
+        checkpoint_path=checkpoint,
+        resume=True,
+    )
+
+    assert calls == ["security_mfa_requirement"]
+    assert retry_limits == [settings.model_max_retries]
+    assert FakeEvaluationPortal.instances[-1].settings.model_max_retries == 0
+    results_by_id = {
+        result["case_id"]: result for result in report["evaluation_results"]
+    }
+    assert results_by_id["security_mfa_requirement"]["response"] == "Answer"
+    assert results_by_id["security_mfa_requirement"]["metric_scores"] == {
+        "routing_accuracy": 1.0,
+    }
+    for case_id, (response, scores) in original_results.items():
+        assert results_by_id[case_id]["response"] == response
+        assert results_by_id[case_id]["metric_scores"] == scores
+
+
 def test_deterministic_recall_and_citation_page_matching():
     captured = CapturedChatExecution(
         ["context"],
@@ -701,6 +1150,84 @@ def test_summary_never_converts_failed_metric_to_zero():
     assert summary["metric_means"]["faithfulness"] is None
     assert summary["failed_evaluations"] == 1
     assert "secret-key" not in json.dumps(summary)
+
+
+def test_summary_reports_diagnostics_without_changing_aggregate_scores():
+    settings = Settings(
+        storage_dir=Path("storage"),
+        groq_api_key="test-key",
+        ragas_enabled=True,
+    )
+    results = [
+        _evaluated_result("answerable").model_copy(update={
+            "reference": "Supported reference.",
+            "expected_document": "policy.pdf",
+            "expected_page": 1,
+            "metric_scores": {
+                "routing_accuracy": 1.0,
+                "answer_relevancy": 0.8,
+                "unsupported_handling_accuracy": None,
+            },
+            "skipped_metrics": ["unsupported_handling_accuracy"],
+        }),
+        _evaluated_result("unsupported").model_copy(update={
+            "metric_scores": {
+                "routing_accuracy": 1.0,
+                "answer_relevancy": None,
+                "unsupported_handling_accuracy": 1.0,
+            },
+            "skipped_metrics": ["answer_relevancy"],
+        }),
+        _evaluated_result("general").model_copy(update={
+            "expected_answer_kind": "general",
+            "answer_kind": "general",
+            "metric_scores": {
+                "routing_accuracy": 1.0,
+                "answer_relevancy": None,
+                "unsupported_handling_accuracy": None,
+            },
+            "skipped_metrics": [
+                "answer_relevancy",
+                "unsupported_handling_accuracy",
+            ],
+        }),
+    ]
+
+    summary = build_summary(
+        results,
+        selected_metrics=(
+            "routing_accuracy",
+            "answer_relevancy",
+            "unsupported_handling_accuracy",
+        ),
+        top_k=5,
+        dataset_version="test",
+        settings=settings,
+        duration_ms=10,
+    )
+
+    assert summary["metric_means"] == {
+        "routing_accuracy": 1.0,
+        "answer_relevancy": 0.8,
+        "unsupported_handling_accuracy": 1.0,
+    }
+    assert summary["diagnostic_metrics"]["answerable_document_questions"][
+        "case_count"
+    ] == 1
+    assert summary["diagnostic_metrics"]["answerable_document_questions"][
+        "metric_means"
+    ]["answer_relevancy"] == 0.8
+    assert summary["diagnostic_metrics"]["unsupported_questions"][
+        "metric_means"
+    ]["unsupported_handling_accuracy"] == 1.0
+    assert summary["diagnostic_metrics"]["general_chat"]["metric_means"][
+        "routing_accuracy"
+    ] == 1.0
+    assert summary["configured_thresholds"] == {
+        "routing_accuracy": 1.0,
+        "answer_relevancy": 0.7,
+        "unsupported_handling_accuracy": 1.0,
+    }
 
 
 def test_summary_excludes_inapplicable_metrics_from_required_coverage():
@@ -905,13 +1432,17 @@ class FakeEvaluationPortal:
             delete_error=delete_error,
             close_error=close_error,
         )
+        self.settings = _settings
         self.client = FakeEvaluationClient(close_error=close_error)
         self.__class__.instances.append(self)
 
     def create_session(self, _user):
         return {"session_id": "sid"}
 
-    def ingest(self, *_args):
+    def ingest(self, _session_id, _user, documents):
+        self.ingested_documents = [
+            getattr(document, "filename", None) for document in documents
+        ]
         return {"added_documents": 1}
 
 
@@ -944,6 +1475,7 @@ def _configure_evaluation_fakes(monkeypatch, *, close_error=None, delete_error=N
 
 def test_repeated_evaluation_runs_close_isolated_chroma_clients(monkeypatch, tmp_path):
     clients = _configure_evaluation_fakes(monkeypatch)
+    FakeEvaluationPortal.instances.clear()
     settings = Settings(
         storage_dir=tmp_path / "production-storage",
         groq_api_key="test",
@@ -971,6 +1503,36 @@ def test_repeated_evaluation_runs_close_isolated_chroma_clients(monkeypatch, tmp
         portal.index.reranker.cache_dir == settings.storage_root / "reranker_models"
         for portal in FakeEvaluationPortal.instances
     )
+
+
+def test_enterprise_benchmark_indexes_three_documents(monkeypatch, tmp_path):
+    _configure_evaluation_fakes(monkeypatch)
+    FakeEvaluationPortal.instances.clear()
+    monkeypatch.setattr(
+        ragas_evaluation,
+        "parse_bytes",
+        lambda filename, _content, _settings: SimpleNamespace(filename=filename),
+    )
+    settings = Settings(
+        storage_dir=tmp_path / "production-storage",
+        groq_api_key="test",
+        ragas_enabled=True,
+    )
+
+    report = run_evaluation(
+        settings,
+        dataset=benchmark_dataset(),
+        top_k=5,
+        selected_metrics=("routing_accuracy",),
+        limit=1,
+    )
+
+    assert report["dataset_version"] == BENCHMARK_DATASET_VERSION
+    assert FakeEvaluationPortal.instances[-1].ingested_documents == [
+        "Employee Travel Policy.pdf",
+        "HR Leave Policy.pdf",
+        "Information Security Policy.pdf",
+    ]
 
 
 def test_checkpoint_resume_reuses_completed_answers(monkeypatch, tmp_path):
@@ -1248,6 +1810,107 @@ def test_optional_ragas_dependency_error_is_clear(monkeypatch):
 
     with pytest.raises(Exception, match="requirements-eval"):
         build_ragas_metrics(settings)
+
+
+def _configure_ragas_metric_mocks(monkeypatch):
+    ragas_llms = pytest.importorskip("ragas.llms")
+    ragas_collections = pytest.importorskip("ragas.metrics.collections")
+    llm_calls = []
+
+    class FakeMetric:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    def fake_llm_factory(model, **kwargs):
+        llm_calls.append({"model": model, **kwargs})
+        return object()
+
+    monkeypatch.setattr(ragas_llms, "llm_factory", fake_llm_factory)
+    for metric_name in (
+        "AnswerCorrectness",
+        "AnswerRelevancy",
+        "ContextPrecision",
+        "ContextRecall",
+        "Faithfulness",
+    ):
+        monkeypatch.setattr(ragas_collections, metric_name, FakeMetric)
+    monkeypatch.setattr(
+        ragas_evaluation,
+        "LocalHuggingFaceEmbeddings",
+        lambda: object(),
+    )
+    return llm_calls
+
+
+def test_google_ragas_judge_uses_client_timeout_without_generic_timeout(monkeypatch):
+    genai = pytest.importorskip("google.genai")
+    genai_types = pytest.importorskip("google.genai.types")
+    llm_calls = _configure_ragas_metric_mocks(monkeypatch)
+    client_calls = []
+    http_option_calls = []
+
+    def fake_http_options(**kwargs):
+        http_option_calls.append(kwargs)
+        return SimpleNamespace(**kwargs)
+
+    def fake_client(**kwargs):
+        client_calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(genai, "Client", fake_client)
+    monkeypatch.setattr(genai_types, "HttpOptions", fake_http_options)
+    settings = Settings(
+        storage_dir=Path("storage"),
+        google_api_key="test",
+        ragas_enabled=True,
+        ragas_judge_provider="google",
+        ragas_timeout_seconds=7,
+    )
+
+    build_ragas_metrics(settings)
+
+    assert http_option_calls == [{"timeout": 7000}]
+    assert client_calls[0]["api_key"] == "test"
+    assert client_calls[0]["http_options"].timeout == 7000
+    assert "timeout" not in llm_calls[0]
+    assert llm_calls[0]["max_retries"] == 0
+
+
+@pytest.mark.parametrize(
+    ("provider", "api_key_field"),
+    (
+        ("groq", "groq_api_key"),
+        ("nvidia", "nvidia_api_key"),
+        ("openai", "openai_api_key"),
+    ),
+)
+def test_openai_compatible_ragas_judges_preserve_generic_timeout(
+    monkeypatch,
+    provider,
+    api_key_field,
+):
+    pytest.importorskip("openai")
+    llm_calls = _configure_ragas_metric_mocks(monkeypatch)
+    client_calls = []
+
+    def fake_openai(**kwargs):
+        client_calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr("openai.OpenAI", fake_openai)
+    settings = Settings(
+        storage_dir=Path("storage"),
+        ragas_enabled=True,
+        ragas_judge_provider=provider,
+        ragas_timeout_seconds=11,
+        **{api_key_field: "test"},
+    )
+
+    build_ragas_metrics(settings)
+
+    assert client_calls[0]["timeout"] == 11
+    assert llm_calls[0]["timeout"] == 11
+    assert llm_calls[0]["max_retries"] == 0
 
 
 def test_supported_ragas_metrics_construct_without_live_calls():
