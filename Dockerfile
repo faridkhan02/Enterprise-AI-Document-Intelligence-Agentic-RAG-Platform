@@ -41,7 +41,8 @@ RUN uv pip compile requirements.txt \
 COPY app/ ./app/
 
 # 9. Copy project documentation
-COPY README ./README
+COPY README.md ./README.md
+COPY edis_probelem_statement_and_diagram/ ./edis_probelem_statement_and_diagram/
 
 # 10. Create a non-root application user
 RUN groupadd --gid 10001 edis \

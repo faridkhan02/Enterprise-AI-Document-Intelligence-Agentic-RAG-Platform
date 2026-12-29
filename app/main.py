@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
 from html import escape, unescape
@@ -34,16 +35,25 @@ from app.utils.request_logging import request_log_fields
 from app.services.document_workflows import PortalService
 
 UI = Path(__file__).resolve().parent / "ui"
-PROJECT_README = UI.parent.parent / "README"
+PROJECT_README = UI.parent.parent / "README.md"
+PROJECT_ARCHITECTURE = UI.parent.parent / "edis_probelem_statement_and_diagram"
 logger = get_logger(LOGGER_NAME)
 DOCS_TAGS = {
     "a", "blockquote", "br", "code", "del", "div", "em", "h1", "h2", "h3",
-    "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "strong", "sub", "sup",
+    "h4", "h5", "h6", "hr", "img", "li", "ol", "p", "pre", "strong", "sub", "sup",
     "table", "tbody", "td", "th", "thead", "tr", "ul",
 }
 DOCS_ATTRIBUTES = {
     "*": ["class", "id"],
     "a": ["href", "title", "class", "id"],
+    "img": lambda _tag, name, value: name in {"alt", "title"} or (
+        name == "src"
+        and re.fullmatch(
+            r"edis_probelem_statement_and_diagram/[A-Za-z0-9_. -]+\.png",
+            value,
+            flags=re.IGNORECASE,
+        ) is not None
+    ),
     "td": ["align"],
     "th": ["align"],
 }
@@ -150,6 +160,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expose_headers=["X-Review-ID"],
     )
     app.mount("/static", StaticFiles(directory=UI), name="static")
+    app.mount(
+        "/edis_probelem_statement_and_diagram",
+        StaticFiles(directory=PROJECT_ARCHITECTURE),
+        name="architecture",
+    )
     app.include_router(router)
     app.include_router(auth_router)
 
