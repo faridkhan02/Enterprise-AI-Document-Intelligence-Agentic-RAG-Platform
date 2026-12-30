@@ -9,8 +9,8 @@ from html import escape, unescape
 from pathlib import Path
 from time import perf_counter
 
-import bleach
 import markdown
+import nh3
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -44,19 +44,22 @@ DOCS_TAGS = {
     "table", "tbody", "td", "th", "thead", "tr", "ul",
 }
 DOCS_ATTRIBUTES = {
-    "*": ["class", "id"],
-    "a": ["href", "title", "class", "id"],
-    "img": lambda _tag, name, value: name in {"alt", "title"} or (
-        name == "src"
-        and re.fullmatch(
-            r"edis_probelem_statement_and_diagram/[A-Za-z0-9_. -]+\.png",
-            value,
-            flags=re.IGNORECASE,
-        ) is not None
-    ),
-    "td": ["align"],
-    "th": ["align"],
+    "*": {"class", "id"},
+    "a": {"href", "title", "class", "id"},
+    "img": {"alt", "title", "src"},
+    "td": {"align"},
+    "th": {"align"},
 }
+DOCS_IMAGE_SRC = re.compile(
+    r"edis_probelem_statement_and_diagram/[A-Za-z0-9_. -]+\.png",
+    flags=re.IGNORECASE,
+)
+
+
+def docs_attribute_filter(tag: str, attribute: str, value: str) -> str | None:
+    if tag == "img" and attribute == "src" and DOCS_IMAGE_SRC.fullmatch(value) is None:
+        return None
+    return value
 
 
 def render_docs_toc(headings: list[dict], *, open_root: bool = False) -> str:
@@ -178,12 +181,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Serves the project README as the documentation page."""
         renderer = markdown.Markdown(extensions=["fenced_code", "sane_lists", "tables", "toc"])
         rendered_content = renderer.convert(PROJECT_README.read_text(encoding="utf-8"))
-        sanitized_content = bleach.clean(
+        sanitized_content = nh3.clean(
             rendered_content,
             tags=DOCS_TAGS,
+            clean_content_tags={"script", "style"},
             attributes=DOCS_ATTRIBUTES,
-            protocols={"http", "https", "mailto"},
-            strip=True,
+            attribute_filter=docs_attribute_filter,
+            url_schemes={"http", "https", "mailto"},
         )
         template = (UI / "docs.html").read_text(encoding="utf-8")
         page = template.replace("<!-- DOCUMENTATION_TOC -->", render_docs_toc(renderer.toc_tokens, open_root=True))

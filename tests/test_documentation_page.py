@@ -61,6 +61,41 @@ def test_docs_sanitizes_readme_html(client, tmp_path, monkeypatch):
     assert 'href="javascript:' not in response.text
 
 
+def test_docs_blocks_unsafe_attributes_urls_and_images(client, tmp_path, monkeypatch):
+    main = importlib.import_module("app.main")
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "# Safe documentation\n\n"
+        "<script>alert('unsafe')</script>\n\n"
+        '<p onclick="alert(1)">Safe paragraph</p>\n\n'
+        '<a href="javascript:alert(1)">Unsafe link</a>\n\n'
+        '<a href="https://example.com">Safe link</a>\n\n'
+        '<img src="https://example.com/image.png" alt="Remote image" '
+        'onerror="alert(1)">\n\n'
+        '<img src="edis_probelem_statement_and_diagram/../secret.png" '
+        'alt="Traversal image">\n\n'
+        '<img src="edis_probelem_statement_and_diagram/local.png" '
+        'alt="Local image" title="Architecture">\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(main, "PROJECT_README", readme)
+
+    response = client.get("/docs")
+
+    assert response.status_code == 200
+    assert "<script>alert('unsafe')</script>" not in response.text
+    assert "alert(1)" not in response.text
+    assert "onclick=" not in response.text
+    assert "onerror=" not in response.text
+    assert "javascript:" not in response.text
+    assert 'href="https://example.com"' in response.text
+    assert "https://example.com/image.png" not in response.text
+    assert "secret.png" not in response.text
+    assert 'src="edis_probelem_statement_and_diagram/local.png"' in response.text
+    assert 'alt="Local image"' in response.text
+    assert 'title="Architecture"' in response.text
+
+
 def test_docs_supports_local_architecture_images_and_mermaid_safely(client, tmp_path, monkeypatch):
     main = importlib.import_module("app.main")
     readme = tmp_path / "README.md"

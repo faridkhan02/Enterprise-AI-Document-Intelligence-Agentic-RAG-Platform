@@ -12,7 +12,7 @@ cachetools>=7.1.1,<8
 
 # Document parsing, rendering and sanitization.
 Markdown>=3.8,<4
-bleach>=6.2,<7
+nh3>=0.3.8,<0.4
 PyMuPDF==1.26.3
 docx2txt==0.9
 python-docx>=1.1,<2
