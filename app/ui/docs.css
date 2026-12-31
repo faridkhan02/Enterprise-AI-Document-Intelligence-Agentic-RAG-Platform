@@ -85,3 +85,12 @@
 @media (prefers-reduced-motion: reduce) {
   .docs-topbar-links a, .docs-toc a { transition: none; }
 }
+.docs-article img {
+    display: block;
+    width: 100%;
+    max-width: 850px;
+    height: auto;
+    margin: 24px auto;
+    border-radius: 12px;
+    object-fit: contain;
+}
