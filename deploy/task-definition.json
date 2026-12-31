@@ -1,0 +1,99 @@
+{
+  "family": "edis",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "1024",
+  "memory": "4096",
+  "runtimePlatform": {
+    "cpuArchitecture": "X86_64",
+    "operatingSystemFamily": "LINUX"
+  },
+  "executionRoleArn": "arn:aws:iam::648762007416:role/edis-task-execution-role-v1",
+  "containerDefinitions": [
+    {
+      "name": "edis",
+      "image": "648762007416.dkr.ecr.ap-south-2.amazonaws.com/edis-app:latest",
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 8080,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        {
+          "name": "APP_ENV",
+          "value": "development"
+        },
+        {
+          "name": "AUTH_MODE",
+          "value": "sqlite"
+        },
+        {
+          "name": "LLM_PROVIDER",
+          "value": "groq"
+        },
+        {
+          "name": "CHAT_LLM_PROVIDER",
+          "value": "nvidia"
+        },
+        {
+          "name": "EMBEDDING_PROVIDER",
+          "value": "fastembed"
+        },
+        {
+          "name": "LANGSMITH_TRACING",
+          "value": "false"
+        },
+        {
+          "name": "RAGAS_ENABLED",
+          "value": "false"
+        },
+        {
+          "name": "LLM_GATEWAY_ENABLED",
+          "value": "false"
+        },
+        {
+          "name": "MODEL_TIMEOUT_SECONDS",
+          "value": "60"
+        },
+        {
+          "name": "MODEL_MAX_RETRIES",
+          "value": "1"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "GROQ_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:ap-south-2:648762007416:secret:edis/prod-v1-dsNIx4:GROQ_API_KEY::"
+        },
+        {
+          "name": "NVIDIA_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:ap-south-2:648762007416:secret:edis/prod-v1-dsNIx4:NVIDIA_API_KEY::"
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).close()"
+        ],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 90
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/edis-v1",
+          "awslogs-region": "ap-south-2",
+          "awslogs-stream-prefix": "ecs"
+        }
+      }
+    }
+  ]
+}

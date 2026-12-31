@@ -134,3 +134,11 @@ jobs:
 
       - name: Build the application image
         run: docker build --tag edis:ci .
+
+  deploy-ecs:
+    needs: [lint-and-test, security, docker-build]
+    if: github.repository == 'faridkhan02/Enterprise-AI-Document-Intelligence-Agentic-RAG-Platform' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
