@@ -2,7 +2,7 @@
 
 **EDIS** is a FastAPI workspace for asking questions about documents, reviewing summaries, and comparing revisions. A document answer includes the source file, page number, and supporting excerpt so a reader can check the claim.
 
-**[Architecture](#system-architecture) · [RAG pipeline](#agentic-rag-architecture) · [Benchmark](#rag-evaluation) · [Setup](#installation-and-setup) · [Project structure](#project-structure) · [Testing](#testing-and-ci)**
+**[Architecture](#system-architecture) · [RAG pipeline](#agentic-rag-architecture) · [Benchmark](#rag-evaluation) · [Setup](#installation-and-setup) · [AWS deployment](#aws-deployment) · [Project structure](#project-structure) · [Testing](#testing-and-ci)**
 
 ## Key Features
 
@@ -169,6 +169,34 @@ docker build -t edis-app:latest .
 docker run --rm -p 127.0.0.1:8080:8080 --env-file .env -v edis-output:/app/output --mount "type=bind,source=$($PWD.Path)\documents,target=/app/documents,readonly" edis-app:latest
 ```
 
+## AWS Deployment
+
+EDIS ran as a single **Amazon ECS Fargate** task in Hyderabad (`ap-south-2`) for a three-day demo. The task passed its container health check on `GET /api/health`. The demo used a temporary public IP with inbound TCP port `8080` restricted to the tester’s IP address.
+
+| Component | Demo configuration |
+| --- | --- |
+| Compute | Linux x86-64, 1 vCPU, 4 GiB RAM |
+| Container registry | Amazon ECR repository `edis-app` |
+| ECS | Cluster `edis-cluster`, service `edis-service`, task family `edis` |
+| Model access | Groq for analysis and comparison, NVIDIA for chat, FastEmbed for local embeddings |
+| Credentials | GitHub Actions uses OIDC. The ECS execution role reads API keys from AWS Secrets Manager. |
+| Logs | CloudWatch log group `/ecs/edis-v1` |
+
+### How releases work
+
+1. On a push to `main` or a manual run on `main`, [CI](.github/workflows/ci.yml) runs tests, security checks and a Docker build.
+2. After those checks pass, the [deployment workflow](.github/workflows/deploy.yml) publishes the image to ECR with the commit SHA and `latest` tags.
+3. For an active service with a desired count above zero, the workflow updates the [task definition](deploy/task-definition.json) with the commit-specific image and monitors the rollout. If the service is missing or scaled to zero, the workflow publishes the image and skips the rollout.
+
+The workflow reads `AWS_ROLE_ARN`, `ECR_REPOSITORY`, `ECS_CLUSTER` and `ECS_SERVICE` from GitHub repository variables. It checks the repository, AWS account and resource names before deployment. Adapt those checks and the task definition before deploying a fork.
+
+### Verify and stop the demo
+
+- **Check the service.** In ECS, look for one running, healthy task. From the allowed IP, open `http://<task-public-ip>:8080/api/health`. The IP can change when ECS replaces the task.
+- **Test document chat.** Use a small sample PDF, enter a knowledge base name and select **Create**. Ask a question and check the cited page. The image excludes the local `documents/` folder, so **Load Dataset** needs files supplied separately.
+- **Protect demo data.** Use disposable credentials and non-sensitive files over HTTP. This task has no persistent storage for SQLite or uploaded documents. Save any needed reports before replacing or stopping it.
+- **End the demo.** After three days, update `edis-service` to **0 desired tasks** and verify that zero tasks are running. Shutdown is manual. ECR images, logs and secrets remain until cleaned up separately.
+
 ## Project Structure
 
 Selected files and directories in the repository. The feature diagram lives alongside the other architecture assets.
@@ -176,6 +204,8 @@ Selected files and directories in the repository. The feature diagram lives alon
 ```text
 .
 ├── .github/workflows/ci.yml       Automated checks and Docker build
+├── .github/workflows/deploy.yml   Publish to ECR and update ECS
+├── deploy/task-definition.json    Fargate container settings
 ├── app/
 │   ├── main.py                    FastAPI entry point and documentation
 │   ├── api/                       Authentication and application routes
@@ -205,7 +235,7 @@ Selected files and directories in the repository. The feature diagram lives alon
 
 ## Testing and CI
 
-The optimization pass recorded **183 Python tests and 7 JavaScript tests passing** locally. GitHub Actions checks Python errors, runs tests, audits dependencies with pip-audit, scans code with Bandit, and builds the Docker image. The CI workflow documents exceptions to the dependency audit. Cloud deployment remains planned.
+The optimization pass recorded **183 Python tests and 7 JavaScript tests passing** locally. GitHub Actions checks Python errors, runs tests, audits dependencies with pip-audit, scans code with Bandit, and builds the Docker image. The CI workflow documents exceptions to the dependency audit.
 
 ```powershell
 python -m pytest -q tests
